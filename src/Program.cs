@@ -1,0 +1,114 @@
+using System.IO;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+
+namespace JuiceBar;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] is "--list" or "--render" or "--startup")
+        {
+            AttachParentConsole();
+            return args[0] switch
+            {
+                "--list" => List(),
+                "--render" => Render(args.Length > 1 ? args[1] : "strips.png"),
+                _ => Startup(args.Length > 1 ? args[1] : ""),
+            };
+        }
+
+        using var mutex = new Mutex(true, @"Local\ExtraPotions.JuiceBar", out bool first);
+        if (!first) return 0;
+        MigrateFromLegacyName();
+
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        using var app = new Controller();
+        Application.Run();
+        return 0;
+    }
+
+    private static int List()
+    {
+        foreach (var d in DeviceReader.Read())
+            Console.WriteLine($"{(d.Connected ? "connected   " : "disconnected")}  {(d.Battery is int b ? $"{b,3}%" : "  --")}  {(d.LiveUsb ? (d.Charging ? "usb+chg" : "usb+lvl") : d.Plugged ? "usb    " : "       ")}  {d.Address}  {d.Name}  [{d.Category}]");
+        foreach (var t in TaskbarLocator.Enumerate())
+            Console.WriteLine($"taskbar {t.DeviceName}{(t.IsPrimary ? " (main)" : "")}  anchor {TaskbarLocator.Locate(t.Handle)}");
+        var s = Settings.Load();
+        Console.WriteLine($"style: {s.Style}  show on: {s.Monitor}  start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
+        return 0;
+    }
+
+    // One sheet with every style on a dark and a light taskbar, the second tile hovered, at 2x.
+    private static int Render(string path)
+    {
+        // Two mice show the duplicate-type badges; the empty list shows the idle tile.
+        var sample = new List<BtDevice>
+        {
+            new("Headset", "1", true, 97, "Communication.Headset.Bluetooth"),
+            new("Keyboard", "2", true, 73, "Input.Keyboard", Plugged: true),
+            new("Mouse", "3", true, 35, "Input.Mouse"),
+            new("Travel mouse", "4", false, 12, "Input.Mouse", Plugged: true),
+            new("Controller", "5", true, 55, "Input.Gaming"),
+        };
+        const int h = 48, zoom = 2, margin = 16;
+        var rows = new List<(Bitmap Bmp, bool Light)>();
+        foreach (bool light in new[] { false, true })
+        {
+            foreach (var layout in Enum.GetValues<StripLayout>())
+                foreach (var style in Enum.GetValues<DisplayStyle>())
+                    rows.Add((StripRenderer.Render(sample, style, layout, h, light, 1).Bitmap, light));
+            rows.Add((StripRenderer.Render(Array.Empty<BtDevice>(), DisplayStyle.Percentage, StripLayout.SideBySide, h, light, -1).Bitmap, light));
+        }
+
+        int width = rows.Max(r => r.Bmp.Width) * zoom + margin * 2;
+        using var sheet = new Bitmap(width, rows.Count * h * zoom);
+        using (var g = Graphics.FromImage(sheet))
+        {
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var (bmp, light) = rows[i];
+                using var bg = new SolidBrush(light ? Color.FromArgb(238, 238, 238) : Color.FromArgb(32, 32, 32));
+                g.FillRectangle(bg, 0, i * h * zoom, width, h * zoom);
+                g.DrawImage(bmp, margin, i * h * zoom, bmp.Width * zoom, h * zoom);
+                bmp.Dispose();
+            }
+        }
+        sheet.Save(path, ImageFormat.Png);
+        Console.WriteLine($"rendered to {Path.GetFullPath(path)}");
+        return 0;
+    }
+
+    private static int Startup(string mode)
+    {
+        if (mode is "on" or "off") Controller.SetStartup(mode == "on");
+        Console.WriteLine($"start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
+        return 0;
+    }
+
+    // The app was called Bluetooth Battery Tracker before 1.7: carry over its settings and its
+    // Start with Windows entry (now pointing at this exe).
+    private static void MigrateFromLegacyName()
+    {
+        const string legacy = "BluetoothBatteryTracker";
+        Settings.ImportLegacy(legacy);
+        using var run = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
+        if (run?.GetValue(legacy) is not string) return;
+        run.DeleteValue(legacy, false);
+        Controller.SetStartup(true);
+    }
+
+    private static void AttachParentConsole()
+    {
+        const int STD_OUTPUT_HANDLE = -11;
+        var h = Native.GetStdHandle(STD_OUTPUT_HANDLE);
+        if (h == IntPtr.Zero || h == new IntPtr(-1) || Native.GetFileType(h) == 0)
+            Native.AttachConsole(-1);
+    }
+}

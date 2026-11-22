@@ -1,4 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0284c7"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">BB</text>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1E2A3B"/>
+      <stop offset="1" stop-color="#121A26"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#tile)"/>
+  <rect x="8" y="40" width="48" height="14" rx="3" fill="#0B111A"/>
+  <rect x="13" y="45" width="10" height="4" rx="1" fill="#5EE07A"/>
+  <rect x="27" y="45" width="10" height="4" rx="1" fill="#FCD34D"/>
+  <rect x="41" y="45" width="10" height="4" rx="1" fill="#FF6B6B"/>
+  <path d="M26 15 L38 27 L32 32.5 V9.5 L38 15 L26 27" fill="none" stroke="#E8EEF6" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

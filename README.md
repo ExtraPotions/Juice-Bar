@@ -1,5 +1,45 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# Bluetooth Battery Tracker
+# Juice Bar
 
-Created in [T3 Code](https://t3.codes).
+Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each connected device sits in the empty space just left of the notification area (or the clock, on secondary taskbars), with a type icon and a colour-coded level: green, amber at 50% and below, red at 20% and below.
+
+<img src="assets/styles.png" width="420" alt="Every style and layout, dark and light taskbar">
+
+- **Hover** a device to see its name and level.
+- **Right-click** for the menu. It stays open while you change settings.
+  - **Devices:** turn each device on or off.
+  - **Style:** Ring, Number, Percentage or Bar.
+  - **Layout:** Side by side, or Stacked (two smaller rows per column).
+  - **Show on:** all monitors or a specific display.
+  - **Start with Windows:** on or off.
+- Devices of the same type get a small number badge (1, 2, …).
+- A device plugged in by USB shows a bolt.
+  - Cabled Keychron mice report their live level and charging state over USB.
+  - Other devices show their last Bluetooth level, dimmed.
+- With nothing connected, a dim Bluetooth icon remains so the menu is always reachable.
+
+Juice Bar reads the battery values Windows already collects (Bluetooth LE battery service and hands-free headsets), so no vendor software is needed. Devices that don't report battery to Windows won't appear.
+
+## Requirements
+
+- Windows 11 x64
+- .NET 10 Desktop Runtime
+
+## Build
+
+```
+dotnet publish -c Release -o publish
+```
+
+## Install
+
+Copy `publish\JuiceBar.exe` to a permanent folder (for example `%LOCALAPPDATA%\Programs\JuiceBar`) and run it. Settings are saved in `%APPDATA%\JuiceBar\settings.json`.
+
+## Command line
+
+| Command | Result |
+| --- | --- |
+| `JuiceBar.exe --list` | Print devices, taskbars and current settings |
+| `JuiceBar.exe --startup on\|off` | Turn start with Windows on or off |
+| `JuiceBar.exe --render <file.png>` | Export a sheet of every style in both themes |
