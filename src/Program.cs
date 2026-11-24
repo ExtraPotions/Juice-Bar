@@ -25,6 +25,9 @@ internal static class Program
         if (!first) return 0;
         MigrateFromLegacyName();
 
+        // A failure in a timer or window message is logged and the app keeps running.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Log($"error: {e.Exception}");
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         using var app = new Controller();
@@ -102,6 +105,20 @@ internal static class Program
         if (run?.GetValue(legacy) is not string) return;
         run.DeleteValue(legacy, false);
         Controller.SetStartup(true);
+    }
+
+    // %APPDATA%\JuiceBar\juicebar.log, restarted once it passes 256 KB.
+    public static void Log(string message)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "JuiceBar");
+            string path = Path.Combine(dir, "juicebar.log");
+            Directory.CreateDirectory(dir);
+            if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024) File.Delete(path);
+            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {message}{Environment.NewLine}");
+        }
+        catch (Exception) { }
     }
 
     private static void AttachParentConsole()

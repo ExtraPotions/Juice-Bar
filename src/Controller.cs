@@ -24,6 +24,7 @@ internal sealed class Controller : NativeWindow, IDisposable
     private readonly System.Windows.Forms.Timer _deviceChangeTimer = new() { Interval = 1500 };
     private readonly System.Threading.Timer _anchorTimer;
     private readonly Dictionary<IntPtr, Strip> _strips = new();
+    private readonly HashSet<IntPtr> _refused = new();
     private readonly Tooltip _tooltip;
     private readonly Settings _settings = Settings.Load();
     private List<BtDevice> _devices = new();
@@ -142,7 +143,18 @@ internal sealed class Controller : NativeWindow, IDisposable
             if (!_strips.TryGetValue(t.Handle, out var strip) || !strip.IsAlive)
             {
                 strip?.Destroy();
-                strip = new Strip(this, t);
+                _strips.Remove(t.Handle);
+                // Right after logon Explorer can refuse child windows (access denied); the layout
+                // timer retries every second instead of letting the app die at startup.
+                try { strip = new Strip(this, t); }
+                catch (System.ComponentModel.Win32Exception e)
+                {
+                    if (_refused.Add(t.Handle))
+                        Program.Log($"strip refused on {(t.IsPrimary ? "main" : "secondary")} taskbar {t.DeviceName}: error {e.NativeErrorCode} {e.Message}");
+                    continue;
+                }
+                if (_refused.Remove(t.Handle))
+                    Program.Log($"strip created on {(t.IsPrimary ? "main" : "secondary")} taskbar {t.DeviceName} after retry");
                 _strips[t.Handle] = strip;
             }
             _anchors.TryGetValue(t.Handle, out var anchor);
