@@ -4,7 +4,7 @@
 
 Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each connected device sits in the empty space just left of the notification area (or the clock, on secondary taskbars), with a type icon and a colour-coded level: green, amber at 50% and below, red at 20% and below.
 
-<img src="assets/taskbar.png" width="688" alt="Juice Bar on the Windows 11 taskbar, hovering the mouse">
+<img src="assets/taskbar.png" width="360" alt="Juice Bar on the Windows 11 taskbar, hovering the mouse">
 
 - **Hover** a device to see its name and level.
 - **Right-click** for the menu. It stays open while you change settings.
