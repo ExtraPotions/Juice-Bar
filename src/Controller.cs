@@ -270,7 +270,8 @@ internal sealed class Controller : Win32Window, IDisposable
 
             // Every paired device, so one can be turned off before it next connects.
             var devices = _devices.ToList();
-            string DeviceLabel(BtDevice d) => $"{d.Name}\t{(IsHidden(d) ? "Off" : "On")}";
+            // Escaped so "&" doesn't underline the next letter and a tab doesn't split the label.
+            string DeviceLabel(BtDevice d) => $"{d.Name.Replace("&", "&&").Replace('\t', ' ')}\t{(IsHidden(d) ? "Off" : "On")}";
             for (int i = 0; i < devices.Count; i++)
                 Native.AppendMenuW(deviceMenu, Native.MF_STRING, (UIntPtr)(CmdDeviceFirst + i), DeviceLabel(devices[i]));
             if (devices.Count == 0)

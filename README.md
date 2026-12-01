@@ -59,6 +59,21 @@ The exe lands in `publish\JuiceBar.exe`.
 | `JuiceBar.exe --startup on\|off` | Turn start with Windows on or off |
 | `JuiceBar.exe --render <file.png>` | Export a sheet of every style in both themes |
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Release builds come only from this repository, built by GitHub Actions on GitHub-hosted runners.
+- Every signing request is approved by hand.
+- Committers and reviewers: [expDARE](https://github.com/ExtraPotions)
+- Approvers: [expDARE](https://github.com/ExtraPotions)
+
+Releases up to 1.8.0 are unsigned.
+
+## Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
 ## License
 
 [MIT](LICENSE)

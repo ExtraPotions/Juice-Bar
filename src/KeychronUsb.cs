@@ -5,7 +5,7 @@ namespace JuiceBar;
 
 // Battery over USB for cabled Keychron mice, using the read-only "get device info" command of
 // Keychron Launcher's 1k protocol: feature report 81 = [6, 0...], read back report 81, where
-// byte 10 is the level and byte 11 & 3 is the charging state (non-zero = charging).
+// byte 11 is the level and byte 12 & 3 is the charging state (non-zero = charging).
 // Keychron keyboards (QMK) have no battery command over USB, so they are not queried.
 internal static class KeychronUsb
 {
