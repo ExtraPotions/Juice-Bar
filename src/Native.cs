@@ -69,6 +69,24 @@ internal struct MSG
     public uint lPrivate;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct WNDCLASSEXW
+{
+    public uint cbSize, style;
+    public IntPtr lpfnWndProc;
+    public int cbClsExtra, cbWndExtra;
+    public IntPtr hInstance, hIcon, hCursor, hbrBackground, lpszMenuName, lpszClassName, hIconSm;
+}
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+internal struct MONITORINFOEXW
+{
+    public uint cbSize;
+    public RECT rcMonitor, rcWork;
+    public uint dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+}
+
 internal delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
 
 internal static class Native
@@ -149,6 +167,30 @@ internal static class Native
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bmi, uint usage,
         out IntPtr bits, IntPtr section, uint offset);
+
+    public const uint WM_NCDESTROY = 0x0082, WM_TIMER = 0x0113, WM_SETTINGCHANGE = 0x001A, WM_DISPLAYCHANGE = 0x007E,
+        WM_POWERBROADCAST = 0x0218, WM_DEVICECHANGE = 0x0219;
+    public const int PBT_APMRESUMESUSPEND = 7, PBT_APMRESUMEAUTOMATIC = 0x12;
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+    public static readonly IntPtr IDC_ARROW = new(32512);
+
+    [DllImport("user32.dll", SetLastError = true)] public static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateWindowExW(int exStyle, string cls, string? name, int style, int x, int y, int w, int h,
+        IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr LoadCursorW(IntPtr instance, IntPtr name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandleW(string? name);
+    [DllImport("user32.dll")] public static extern int GetMessageW(out MSG msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] public static extern bool TranslateMessage(ref MSG msg);
+    [DllImport("user32.dll")] public static extern IntPtr DispatchMessageW(ref MSG msg);
+    [DllImport("user32.dll")] public static extern void PostQuitMessage(int code);
+    [DllImport("user32.dll")] public static extern UIntPtr SetTimer(IntPtr hwnd, UIntPtr id, uint ms, IntPtr proc);
+    [DllImport("user32.dll")] public static extern bool KillTimer(IntPtr hwnd, UIntPtr id);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfoW(IntPtr monitor, ref MONITORINFOEXW info);
 
     [DllImport("kernel32.dll")] public static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int which);

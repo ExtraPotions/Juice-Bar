@@ -9,19 +9,19 @@ namespace JuiceBar;
 // A hidden top-level window that owns the timers, settings, menu and tooltip, plus one strip per
 // selected taskbar. Strips are layered child windows of the taskbar, so their input queue is
 // attached to Explorer's: anything slow (device enumeration, UI Automation) runs off this thread.
-internal sealed class Controller : NativeWindow, IDisposable
+internal sealed class Controller : Win32Window, IDisposable
 {
     private const int CmdStyleFirst = 10, CmdMonitorAll = 20, CmdMonitorFirst = 21, CmdLayoutFirst = 40, CmdDeviceFirst = 100;
     private const int CmdBluetooth = 2, CmdStartup = 3, CmdExit = 4;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "JuiceBar";
 
-    private readonly SynchronizationContext _ui;
+    // Window timers: layout every second, poll every 30 s, and one poll 1.5 s after a burst of
+    // WM_DEVICECHANGE (plugging or unplugging anything) settles.
+    private const int TimerLayout = 1, TimerPoll = 2, TimerDeviceChange = 3;
+
+    private readonly UiContext _ui;
     private readonly int _taskbarCreated = Native.RegisterWindowMessageW("TaskbarCreated");
-    private readonly System.Windows.Forms.Timer _layoutTimer = new() { Interval = 1000 };
-    private readonly System.Windows.Forms.Timer _pollTimer = new() { Interval = 30_000 };
-    // Plugging or unplugging anything triggers WM_DEVICECHANGE in bursts; poll once it settles.
-    private readonly System.Windows.Forms.Timer _deviceChangeTimer = new() { Interval = 1500 };
     private readonly System.Threading.Timer _anchorTimer;
     private readonly Dictionary<IntPtr, Strip> _strips = new();
     private readonly HashSet<IntPtr> _refused = new();
@@ -38,19 +38,16 @@ internal sealed class Controller : NativeWindow, IDisposable
 
     public Controller()
     {
-        _ui = SynchronizationContext.Current ?? throw new InvalidOperationException("UI context required");
-        CreateHandle(new CreateParams { Caption = "JuiceBar" });
+        // A hidden top-level window, so it receives broadcasts (TaskbarCreated, settings, display,
+        // power and device changes).
+        Create("JuiceBarController", "JuiceBar", 0, 0, IntPtr.Zero);
+        _ui = new UiContext(Handle);
+        SynchronizationContext.SetSynchronizationContext(_ui);
         ApplyMenuTheme();
         _tooltip = new Tooltip(Handle);
-        _layoutTimer.Tick += (_, _) => Layout();
-        _pollTimer.Tick += (_, _) => Poll();
-        _deviceChangeTimer.Tick += (_, _) => { _deviceChangeTimer.Stop(); Poll(); };
-        _layoutTimer.Start();
-        _pollTimer.Start();
+        Native.SetTimer(Handle, (UIntPtr)TimerLayout, 1000, IntPtr.Zero);
+        Native.SetTimer(Handle, (UIntPtr)TimerPoll, 30_000, IntPtr.Zero);
         _anchorTimer = new System.Threading.Timer(_ => ScanAnchors(), null, 0, 3000);
-        SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
-        SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
-        SystemEvents.PowerModeChanged += OnPowerChanged;
         Layout();
         Poll();
     }
@@ -172,7 +169,7 @@ internal sealed class Controller : NativeWindow, IDisposable
 
     public void ShowTip(string text, int centerX, RECT taskbar)
     {
-        var screen = Screen.FromRectangle(Rectangle.FromLTRB(taskbar.Left, taskbar.Top, taskbar.Right, taskbar.Bottom)).Bounds;
+        var screen = Monitors.Bounds(taskbar);
         bool above = taskbar.Top > screen.Top + screen.Height / 2;
         int gap = (int)(8 * taskbar.Height / 48f);
         _tooltip.Show(text, centerX, above ? taskbar.Top - gap : taskbar.Bottom + gap, above, taskbar.Height / 48f, _light);
@@ -196,7 +193,7 @@ internal sealed class Controller : NativeWindow, IDisposable
         catch (EntryPointNotFoundException) { }
     }
 
-    private void OnPreferenceChanged(object? s, UserPreferenceChangedEventArgs e)
+    private void OnPreferenceChanged()
     {
         bool light = StripRenderer.TaskbarIsLight();
         if (light == _light) return;
@@ -205,26 +202,43 @@ internal sealed class Controller : NativeWindow, IDisposable
         Layout();
     }
 
-    private void OnDisplayChanged(object? s, EventArgs e) => Rebuild();
-
-    private void OnPowerChanged(object? s, PowerModeChangedEventArgs e)
+    protected override IntPtr? WndProc(uint msg, IntPtr wParam, IntPtr lParam)
     {
-        if (e.Mode == PowerModes.Resume) Poll();
-    }
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == _taskbarCreated)
+        if (msg == (uint)_taskbarCreated)
         {
             Rebuild();
-            return;
+            return IntPtr.Zero;
         }
-        if (m.Msg == 0x0219 /* WM_DEVICECHANGE */)
+        switch (msg)
         {
-            _deviceChangeTimer.Stop();
-            _deviceChangeTimer.Start();
+            case UiContext.WM_RUN:
+                _ui.Drain();
+                return IntPtr.Zero;
+            case Native.WM_TIMER:
+                switch ((int)wParam)
+                {
+                    case TimerLayout: Layout(); break;
+                    case TimerPoll: Poll(); break;
+                    case TimerDeviceChange:
+                        Native.KillTimer(Handle, (UIntPtr)TimerDeviceChange);
+                        Poll();
+                        break;
+                }
+                return IntPtr.Zero;
+            case Native.WM_DEVICECHANGE:
+                Native.SetTimer(Handle, (UIntPtr)TimerDeviceChange, 1500, IntPtr.Zero); // restarts the countdown
+                break;
+            case Native.WM_SETTINGCHANGE:
+                OnPreferenceChanged();
+                break;
+            case Native.WM_DISPLAYCHANGE:
+                Rebuild();
+                break;
+            case Native.WM_POWERBROADCAST when (int)wParam is Native.PBT_APMRESUMEAUTOMATIC or Native.PBT_APMRESUMESUSPEND:
+                Poll();
+                break;
         }
-        base.WndProc(ref m);
+        return null;
     }
 
     private HookProc? _menuHook; // kept alive while the menu loop runs
@@ -359,7 +373,7 @@ internal sealed class Controller : NativeWindow, IDisposable
             switch (cmd)
             {
                 case CmdBluetooth: OpenBluetoothSettings(); break;
-                case CmdExit: System.Windows.Forms.Application.Exit(); break;
+                case CmdExit: Native.PostQuitMessage(0); break;
                 default: if (cmd > 0) Apply(cmd); break; // only if the hook could not be installed
             }
         }
@@ -431,19 +445,14 @@ internal sealed class Controller : NativeWindow, IDisposable
     public void Dispose()
     {
         _anchorTimer.Dispose();
-        _layoutTimer.Dispose();
-        _pollTimer.Dispose();
-        _deviceChangeTimer.Dispose();
-        SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
-        SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-        SystemEvents.PowerModeChanged -= OnPowerChanged;
+        foreach (int id in new[] { TimerLayout, TimerPoll, TimerDeviceChange }) Native.KillTimer(Handle, (UIntPtr)id);
         foreach (var s in _strips.Values) s.Destroy();
         _strips.Clear();
         _tooltip.DestroyHandle();
         DestroyHandle();
     }
 
-    private sealed class Strip : NativeWindow
+    private sealed class Strip : Win32Window
     {
         private readonly Controller _owner;
         private readonly Taskbar _taskbar;
@@ -456,15 +465,8 @@ internal sealed class Controller : NativeWindow, IDisposable
         {
             _owner = owner;
             _taskbar = taskbar;
-            CreateHandle(new CreateParams
-            {
-                Caption = "JuiceBarStrip",
-                Parent = taskbar.Handle,
-                Style = Native.WS_CHILD | Native.WS_CLIPSIBLINGS,
-                ExStyle = Native.WS_EX_LAYERED | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW,
-                Width = 1,
-                Height = 1,
-            });
+            Create("JuiceBarStrip", "JuiceBarStrip", Native.WS_CHILD | Native.WS_CLIPSIBLINGS,
+                Native.WS_EX_LAYERED | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW, taskbar.Handle);
         }
 
         public bool IsAlive => Handle != IntPtr.Zero && Native.IsWindow(Handle) && Native.IsWindow(_taskbar.Handle);
@@ -521,12 +523,7 @@ internal sealed class Controller : NativeWindow, IDisposable
 
         private void SetImage(Bitmap bmp) => Layered.Apply(Handle, bmp, null);
 
-        public void Destroy()
-        {
-            if (Handle == IntPtr.Zero) return;
-            if (Native.IsWindow(Handle)) DestroyHandle();
-            else ReleaseHandle();
-        }
+        public void Destroy() => DestroyHandle();
 
         private int HitTest(IntPtr lParam)
         {
@@ -551,30 +548,29 @@ internal sealed class Controller : NativeWindow, IDisposable
             _owner.ShowTip(text, me.Left + cell.Bounds.X + cell.Bounds.Width / 2, tb);
         }
 
-        protected override void WndProc(ref Message m)
+        protected override IntPtr? WndProc(uint msg, IntPtr wParam, IntPtr lParam)
         {
-            switch (m.Msg)
+            switch (msg)
             {
                 case Native.WM_MOUSEACTIVATE:
-                    m.Result = (IntPtr)Native.MA_NOACTIVATE;
-                    return;
+                    return Native.MA_NOACTIVATE;
                 case Native.WM_MOUSEMOVE:
                     if (!_tracking)
                     {
                         var tme = new TRACKMOUSEEVENT { cbSize = (uint)Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = Native.TME_LEAVE, hwndTrack = Handle };
                         _tracking = Native.TrackMouseEvent(ref tme);
                     }
-                    SetHover(HitTest(m.LParam));
-                    return;
+                    SetHover(HitTest(lParam));
+                    return IntPtr.Zero;
                 case Native.WM_MOUSELEAVE:
                     _tracking = false;
                     SetHover(-1);
-                    return;
+                    return IntPtr.Zero;
                 case Native.WM_RBUTTONUP:
                     _owner.ShowMenu();
-                    return;
+                    return IntPtr.Zero;
             }
-            base.WndProc(ref m);
+            return null;
         }
     }
 }

@@ -25,13 +25,10 @@ internal static class Program
         if (!first) return 0;
         MigrateFromLegacyName();
 
-        // A failure in a timer or window message is logged and the app keeps running.
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-        Application.ThreadException += (_, e) => Log($"error: {e.Exception}");
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        // Failures in window messages are logged by Win32Window and the app keeps running.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"fatal: {e.ExceptionObject}");
         using var app = new Controller();
-        Application.Run();
+        Win32Window.RunMessageLoop();
         return 0;
     }
 

@@ -31,17 +31,19 @@ Juice Bar reads the battery values Windows already collects (Bluetooth LE batter
 ## Requirements
 
 - Windows 11 x64
-- .NET 10 Desktop Runtime
+
+Juice Bar is a single native exe of about 3 MB; nothing else needs to be installed.
 
 ## Install
 
-1. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64) if you don't have it.
-2. Download `JuiceBar.exe` from the [latest release](https://github.com/ExtraPotions/Juice-Bar/releases/latest).
-3. Put it in a permanent folder (for example `%LOCALAPPDATA%\Programs\JuiceBar`) and run it.
+1. Download `JuiceBar.exe` from the [latest release](https://github.com/ExtraPotions/Juice-Bar/releases/latest).
+2. Put it in a permanent folder (for example `%LOCALAPPDATA%\Programs\JuiceBar`) and run it.
 
 Settings are saved in `%APPDATA%\JuiceBar\settings.json`.
 
 ## Build
+
+Needs the .NET 10 SDK and Visual Studio's "Desktop development with C++" workload (for the Native AOT linker).
 
 ```
 dotnet publish -c Release -o publish

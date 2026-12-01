@@ -5,24 +5,15 @@ using System.Drawing.Text;
 namespace JuiceBar;
 
 // Drawn like the Windows 11 taskbar tooltips: small rounded rectangle, theme-matched, click-through.
-internal sealed class Tooltip : NativeWindow
+internal sealed class Tooltip : Win32Window
 {
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_TOPMOST = 0x8, WS_EX_TRANSPARENT = 0x20;
     private bool _visible;
 
-    public Tooltip(IntPtr owner)
-    {
-        CreateHandle(new CreateParams
-        {
-            Caption = "JuiceBarTip",
-            Style = WS_POPUP,
-            ExStyle = Native.WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE,
-            Parent = owner,
-            Width = 1,
-            Height = 1,
-        });
-    }
+    public Tooltip(IntPtr owner) =>
+        Create("JuiceBarTip", "JuiceBarTip", WS_POPUP,
+            Native.WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE, owner);
 
     public void Show(string text, int centerX, int edgeY, bool above, float scale, bool light)
     {
