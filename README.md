@@ -26,15 +26,21 @@ Juice Bar reads the battery values Windows already collects (Bluetooth LE batter
 - Windows 11 x64
 - .NET 10 Desktop Runtime
 
+## Install
+
+1. Install the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64) if you don't have it.
+2. Download `JuiceBar.exe` from the [latest release](https://github.com/ExtraPotions/Juice-Bar/releases/latest).
+3. Put it in a permanent folder (for example `%LOCALAPPDATA%\Programs\JuiceBar`) and run it.
+
+Settings are saved in `%APPDATA%\JuiceBar\settings.json`.
+
 ## Build
 
 ```
 dotnet publish -c Release -o publish
 ```
 
-## Install
-
-Copy `publish\JuiceBar.exe` to a permanent folder (for example `%LOCALAPPDATA%\Programs\JuiceBar`) and run it. Settings are saved in `%APPDATA%\JuiceBar\settings.json`.
+The exe lands in `publish\JuiceBar.exe`.
 
 ## Command line
 
@@ -43,3 +49,7 @@ Copy `publish\JuiceBar.exe` to a permanent folder (for example `%LOCALAPPDATA%\P
 | `JuiceBar.exe --list` | Print devices, taskbars and current settings |
 | `JuiceBar.exe --startup on\|off` | Turn start with Windows on or off |
 | `JuiceBar.exe --render <file.png>` | Export a sheet of every style in both themes |
+
+## License
+
+[MIT](LICENSE)
