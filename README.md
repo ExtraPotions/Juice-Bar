@@ -4,10 +4,13 @@
 
 Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each connected device sits in the empty space just left of the notification area (or the clock, on secondary taskbars), with a type icon and a colour-coded level: green, amber at 50% and below, red at 20% and below.
 
-<img src="assets/styles.png" width="420" alt="Every style and layout, dark and light taskbar">
+<img src="assets/taskbar.png" width="688" alt="Juice Bar on the Windows 11 taskbar, hovering the mouse">
 
 - **Hover** a device to see its name and level.
 - **Right-click** for the menu. It stays open while you change settings.
+
+  <img src="assets/menu.png" width="222" alt="Right-click menu">
+
   - **Devices:** turn each device on or off.
   - **Style:** Ring, Number, Percentage or Bar.
   - **Layout:** Side by side, or Stacked (two smaller rows per column).
@@ -20,6 +23,10 @@ Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each
 - With nothing connected, a dim Bluetooth icon remains so the menu is always reachable.
 
 Juice Bar reads the battery values Windows already collects (Bluetooth LE battery service and hands-free headsets), so no vendor software is needed. Devices that don't report battery to Windows won't appear.
+
+## Styles
+
+<img src="assets/styles.png" width="420" alt="Every style and layout, dark and light taskbar">
 
 ## Requirements
 
