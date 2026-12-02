@@ -9,7 +9,7 @@
     <AssemblyName>JuiceBar</AssemblyName>
     <RootNamespace>JuiceBar</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.8.0</Version>
+    <Version>1.8.1</Version>
     <Authors>expDARE</Authors>
     <Company>ExtraPotions</Company>
     <Product>Juice Bar</Product>

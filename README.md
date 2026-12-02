@@ -20,6 +20,7 @@ Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each
 - A device plugged in by USB shows a bolt.
   - Cabled Keychron mice report their live level and charging state over USB.
   - Other devices show their last Bluetooth level, dimmed.
+- A Fractal Scape headset on its USB dongle reports its level through the dongle.
 - With nothing connected, a dim Bluetooth icon remains so the menu is always reachable.
 
 Juice Bar reads the battery values Windows already collects (Bluetooth LE battery service and hands-free headsets), so no vendor software is needed. Devices that don't report battery to Windows won't appear.
@@ -68,7 +69,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Committers and reviewers: [expDARE](https://github.com/ExtraPotions)
 - Approvers: [expDARE](https://github.com/ExtraPotions)
 
-Releases up to 1.8.0 are unsigned.
+Releases up to 1.8.1 are unsigned.
 
 ## Privacy
 
