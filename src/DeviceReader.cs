@@ -76,7 +76,7 @@ internal static partial class DeviceReader
         }
         finally { Native.SetupDiDestroyDeviceInfoList(set); }
 
-        return roots
+        var devices = roots
             .Select(kv =>
             {
                 var d = new BtDevice(kv.Value.Name, kv.Value.Address, kv.Value.Connected,
@@ -87,8 +87,18 @@ internal static partial class DeviceReader
                     d = d with { Battery = r.Level, LiveUsb = true, Charging = r.Charging };
                 return d;
             })
-            .OrderBy(d => d.Address, StringComparer.Ordinal)
             .ToList();
+
+        // A Fractal Scape on its USB dongle is disconnected from Windows' Bluetooth, so its level
+        // comes from the dongle and goes onto the paired device (or a new entry if unpaired).
+        if (usbPresent.Contains($"{FractalUsb.Vid:X4}:{FractalUsb.DonglePid:X4}") && FractalUsb.TryRead() is { } f)
+        {
+            int i = devices.FindIndex(d => d.Address == f.BtAddress);
+            if (i >= 0) devices[i] = devices[i] with { Connected = true, Battery = f.Level };
+            else devices.Add(new BtDevice("Fractal Scape", f.BtAddress ?? "USB-36BC-0001", true, f.Level, "Communication.Headset"));
+        }
+
+        return devices.OrderBy(d => d.Address, StringComparer.Ordinal).ToList();
     }
 
     private static byte[]? GetRaw(IntPtr set, ref SP_DEVINFO_DATA data, DEVPROPKEY key)
