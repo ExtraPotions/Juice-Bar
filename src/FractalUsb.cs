@@ -16,14 +16,12 @@ internal static class FractalUsb
     private const ushort VendorPage = 0xFF00, VendorUsage = 0x01;
     private const byte ReportId = 2, DongleFactory = 0x11, HeadsetFactory = 0xF1, GetBtAddr = 0x05, GetState = 0x21;
     private const int TimeoutMs = 2000;
+    private static string? _lastBtAddress;
 
     // BtAddress is in Windows' form, e.g. "98FDB46F3DF2".
     public readonly record struct Reading(int Level, string? BtAddress);
 
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool WriteFile(SafeFileHandle h, IntPtr b, int n, IntPtr done, IntPtr ov);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool ReadFile(SafeFileHandle h, IntPtr b, int n, IntPtr done, IntPtr ov);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetOverlappedResult(SafeFileHandle h, IntPtr ov, out int n, bool wait);
-    [DllImport("kernel32.dll")] private static extern bool CancelIoEx(SafeFileHandle h, IntPtr ov);
+    public static void ClearCache() => Volatile.Write(ref _lastBtAddress, null);
 
     // Returns the headset's level while it is connected to the dongle, or null.
     public static Reading? TryRead()
@@ -33,11 +31,21 @@ internal static class FractalUsb
             using var h = handle;
             if (caps.Output < 3 || caps.Input < 16) continue;
 
-            if (Query(h, caps, DongleFactory, GetState) is not { } dongle || dongle[4] != 1) return null;
-            if (Query(h, caps, HeadsetFactory, GetState) is not { } headset) return null;
+            if (Query(h, caps, DongleFactory, GetState) is not { } dongle) continue;
+            if (dongle[4] != 1) { ClearCache(); return null; }
+            if (Query(h, caps, HeadsetFactory, GetState) is not { } headset || headset[15] > 100) return null;
             // The address arrives least significant byte first.
-            string? addr = Query(h, caps, HeadsetFactory, GetBtAddr) is { } a ? Convert.ToHexString(a[4..10].Reverse().ToArray()) : null;
-            return new Reading(Math.Min((int)headset[15], 100), addr);
+            string? addr;
+            if (Query(h, caps, HeadsetFactory, GetBtAddr) is { } a)
+            {
+                addr = Convert.ToHexString(a[4..10].Reverse().ToArray());
+                Volatile.Write(ref _lastBtAddress, addr);
+            }
+            else
+            {
+                addr = Volatile.Read(ref _lastBtAddress);
+            }
+            return new Reading(headset[15], addr);
         }
         return null;
     }
@@ -53,7 +61,7 @@ internal static class FractalUsb
             req[1] = family;
             req[2] = command;
             Marshal.Copy(req, 0, buf, req.Length);
-            if (!Transfer(h, write: true, buf, req.Length, TimeoutMs)) return null;
+            if (Hid.Transfer(h, write: true, buf, req.Length, TimeoutMs) <= 0) return null;
 
             // Skip any unrelated input report that was already queued.
             long deadline = Environment.TickCount64 + TimeoutMs;
@@ -61,32 +69,12 @@ internal static class FractalUsb
             for (int tries = 0; tries < 8; tries++)
             {
                 int left = (int)(deadline - Environment.TickCount64);
-                if (left <= 0 || !Transfer(h, write: false, buf, caps.Input, left)) return null;
+                if (left <= 0 || Hid.Transfer(h, write: false, buf, caps.Input, left) <= 0) return null;
                 Marshal.Copy(buf, resp, 0, resp.Length);
                 if (resp[0] == ReportId && resp[1] == family && resp[2] == command && resp[3] == 0) return resp;
             }
             return null;
         }
         finally { Marshal.FreeHGlobal(buf); }
-    }
-
-    // One overlapped read or write, cancelled after the timeout. Waits for the cancellation to
-    // finish before returning, so the buffer and OVERLAPPED are no longer in use.
-    private static bool Transfer(SafeFileHandle h, bool write, IntPtr buf, int len, int timeoutMs)
-    {
-        using var done = new ManualResetEvent(false);
-        IntPtr ov = Marshal.AllocHGlobal(Marshal.SizeOf<NativeOverlapped>());
-        try
-        {
-            Marshal.StructureToPtr(new NativeOverlapped { EventHandle = done.SafeWaitHandle.DangerousGetHandle() }, ov, false);
-            bool ok = write ? WriteFile(h, buf, len, IntPtr.Zero, ov) : ReadFile(h, buf, len, IntPtr.Zero, ov);
-            if (!ok)
-            {
-                if (Marshal.GetLastWin32Error() != 997 /* ERROR_IO_PENDING */) return false;
-                if (!done.WaitOne(timeoutMs)) CancelIoEx(h, ov);
-            }
-            return GetOverlappedResult(h, ov, out int n, true) && n > 0;
-        }
-        finally { Marshal.FreeHGlobal(ov); }
     }
 }

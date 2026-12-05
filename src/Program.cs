@@ -39,21 +39,23 @@ internal static class Program
         foreach (var t in TaskbarLocator.Enumerate())
             Console.WriteLine($"taskbar {t.DeviceName}{(t.IsPrimary ? " (main)" : "")}  anchor {TaskbarLocator.Locate(t.Handle)}");
         var s = Settings.Load();
-        Console.WriteLine($"style: {s.Style}  show on: {s.Monitor}  start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
+        Console.WriteLine($"style: {s.Style}  layout: {s.Layout}  show on: {s.Monitor}  start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
         return 0;
     }
 
     // One sheet with every style on a dark and a light taskbar, the second tile hovered, at 2x.
     private static int Render(string path)
     {
-        // Two mice show the duplicate-type badges; the empty list shows the idle tile.
+        // Two mice show the duplicate-type badges; earbuds + headset show distinct audio icons;
+        // plugged-only vs live-charging show muted vs green bolts; empty list shows the idle tile.
         var sample = new List<BtDevice>
         {
-            new("Headset", "1", true, 97, "Communication.Headset.Bluetooth"),
-            new("Keyboard", "2", true, 73, "Input.Keyboard", Plugged: true),
-            new("Mouse", "3", true, 35, "Input.Mouse"),
-            new("Travel mouse", "4", false, 12, "Input.Mouse", Plugged: true),
-            new("Controller", "5", true, 55, "Input.Gaming"),
+            new("soundcore Liberty", "1", true, 97, "Communication.Headset.Bluetooth"),
+            new("Fractal Scape", "2", true, 87, "Communication.Headset.Bluetooth"),
+            new("Keyboard", "3", true, 73, "Input.Keyboard", Plugged: true),
+            new("Mouse", "4", true, 35, "Input.Mouse"),
+            new("Travel mouse", "5", false, 12, "Input.Mouse", Plugged: true, LiveUsb: true, Charging: true),
+            new("Controller", "6", true, 55, "Input.Gaming"),
         };
         const int h = 48, zoom = 2, margin = 16;
         var rows = new List<(Bitmap Bmp, bool Light)>();
@@ -104,16 +106,21 @@ internal static class Program
         Controller.SetStartup(true);
     }
 
+    private static readonly object LogGate = new();
+
     // %APPDATA%\JuiceBar\juicebar.log, restarted once it passes 256 KB.
     public static void Log(string message)
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "JuiceBar");
-            string path = Path.Combine(dir, "juicebar.log");
-            Directory.CreateDirectory(dir);
-            if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024) File.Delete(path);
-            File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {message}{Environment.NewLine}");
+            lock (LogGate)
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "JuiceBar");
+                string path = Path.Combine(dir, "juicebar.log");
+                Directory.CreateDirectory(dir);
+                if (File.Exists(path) && new FileInfo(path).Length > 256 * 1024) File.Delete(path);
+                File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {message}{Environment.NewLine}");
+            }
         }
         catch (Exception) { }
     }

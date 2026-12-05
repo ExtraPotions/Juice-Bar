@@ -29,6 +29,9 @@ internal static class StripRenderer
     private static readonly Lazy<string> TextFamily = new(() =>
         FirstInstalled("Segoe UI Variable Text Semibold", "Segoe UI Semibold", "Segoe UI"));
 
+    internal static string GlyphFamilyName => GlyphFamily.Value;
+    internal static string TextFamilyName => TextFamily.Value;
+
     private static string FirstInstalled(params string[] names)
     {
         using var fonts = new InstalledFontCollection();
@@ -36,25 +39,57 @@ internal static class StripRenderer
         return names.FirstOrDefault(installed.Contains) ?? names[^1];
     }
 
-    public const string BluetoothGlyph = "";
+    public const string BluetoothGlyph = "\uE702";
+    private const string MouseGlyph = "\uE962", KeyboardGlyph = "\uE765", ControllerGlyph = "\uE7FC",
+        HeadphonesGlyph = "\uE7F6", HeadsetGlyph = "\uE95B", EarbudsGlyph = "\uF4C0",
+        SpeakerGlyph = "\uE7F5", PenGlyph = "\uEDC6";
 
-    public static string Glyph(string? category)
+    public static string Glyph(BtDevice d)
+    {
+        if (d.Icon != DeviceIcon.Auto)
+            return d.Icon switch
+            {
+                DeviceIcon.Mouse => MouseGlyph,
+                DeviceIcon.Keyboard => KeyboardGlyph,
+                DeviceIcon.Headphones => HeadphonesGlyph,
+                DeviceIcon.Headset => HeadsetGlyph,
+                DeviceIcon.Earbuds => EarbudsGlyph,
+                DeviceIcon.Controller => ControllerGlyph,
+                DeviceIcon.Speaker => SpeakerGlyph,
+                DeviceIcon.Pen => PenGlyph,
+                _ => BluetoothGlyph,
+            };
+        return Glyph(d.Category, d.Name);
+    }
+
+    public static string Glyph(string? category, string? name = null)
     {
         string c = category ?? "";
-        if (c.StartsWith("Input.Mouse", StringComparison.OrdinalIgnoreCase)) return "";
-        if (c.StartsWith("Input.Keyboard", StringComparison.OrdinalIgnoreCase)) return "";
-        if (c.StartsWith("Input.Gaming", StringComparison.OrdinalIgnoreCase)) return "";
+        if (c.StartsWith("Input.Mouse", StringComparison.OrdinalIgnoreCase)) return MouseGlyph;
+        if (c.StartsWith("Input.Keyboard", StringComparison.OrdinalIgnoreCase)) return KeyboardGlyph;
+        if (c.StartsWith("Input.Gaming", StringComparison.OrdinalIgnoreCase)) return ControllerGlyph;
+        if (c.Contains("Earbud", StringComparison.OrdinalIgnoreCase)) return EarbudsGlyph;
         if (c.Contains("Headset", StringComparison.OrdinalIgnoreCase) ||
-            c.Contains("Headphone", StringComparison.OrdinalIgnoreCase)) return "";
-        if (c.Contains("Speaker", StringComparison.OrdinalIgnoreCase)) return "";
-        if (c.StartsWith("Input.Pen", StringComparison.OrdinalIgnoreCase)) return "";
+            c.Contains("Headphone", StringComparison.OrdinalIgnoreCase))
+            return IsEarbudsName(name) ? EarbudsGlyph : HeadphonesGlyph;
+        if (c.Contains("Speaker", StringComparison.OrdinalIgnoreCase)) return SpeakerGlyph;
+        if (c.StartsWith("Input.Pen", StringComparison.OrdinalIgnoreCase)) return PenGlyph;
         return BluetoothGlyph;
     }
+
+    private static bool IsEarbudsName(string? name) => !string.IsNullOrEmpty(name) &&
+        (name.Contains("buds", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("earbud", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("airpod", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("liberty", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("freebuds", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("wf-", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("pods", StringComparison.OrdinalIgnoreCase));
 
     // Devices sharing an icon get a small number (1, 2, ...) in display order; others get none.
     private static int[] Badges(IReadOnlyList<BtDevice> devices)
     {
-        var glyphs = devices.Select(d => Glyph(d.Category)).ToArray();
+        var glyphs = devices.Select(Glyph).ToArray();
         var badges = new int[devices.Count];
         foreach (var group in glyphs.Select((g, i) => (g, i)).GroupBy(x => x.g).Where(g => g.Count() > 1))
         {
@@ -88,8 +123,8 @@ internal static class StripRenderer
         public float GlyphUnitWidth(float size, int badge, bool plug = false) =>
             size + (badge > 0 ? TextWidth(badge.ToString(), size * 0.6f) + 1 * S : 0) + (plug ? size * 0.5f + 1 * S : 0);
 
-        // Draws the device icon in a size x size box at (x, centerY), with its badge after it.
-        public void DrawGlyphUnit(string glyph, float x, float centerY, float size, int badge, Color color, bool plug = false)
+        // Draws the device icon in a size x size box at (x, centerY), with its badge and bolt after it.
+        public void DrawGlyphUnit(string glyph, float x, float centerY, float size, int badge, Color color, bool plug = false, bool charging = false)
         {
             using var brush = new SolidBrush(color);
             G.DrawString(glyph, GlyphFont(size), brush, new RectangleF(x - size, centerY - size, size * 3, size * 2), Center);
@@ -101,15 +136,16 @@ internal static class StripRenderer
                     new RectangleF(after, centerY + size * 0.5f - bpx, size, bpx * 1.3f), Left);
                 after += TextWidth(badge.ToString(), bpx) + 1 * S;
             }
-            if (plug) DrawPlug(after, centerY - size * 0.55f, size * 0.8f);
+            if (plug) DrawPlug(after, centerY - size * 0.55f, size * 0.8f, charging);
         }
 
-        // Small solid bolt marking a device that is on a USB cable; height h, width about 0.62h.
-        public void DrawPlug(float x, float top, float h)
+        // Small solid bolt marking a device that is plugged in or charging; height h, width about 0.62h.
+        public void DrawPlug(float x, float top, float h, bool charging = false)
         {
             float w = h * 0.62f;
             PointF P(float px, float py) => new(x + px * w, top + py * h);
-            using var brush = new SolidBrush(Fg);
+            Color color = charging ? LevelColor(100, Light) : Color.FromArgb(Light ? 150 : 170, Fg);
+            using var brush = new SolidBrush(color);
             G.FillPolygon(brush, new[]
             {
                 P(0.62f, 0f), P(0.02f, 0.58f), P(0.44f, 0.58f), P(0.30f, 1f), P(0.98f, 0.38f), P(0.56f, 0.38f), P(0.78f, 0f),
@@ -127,7 +163,7 @@ internal static class StripRenderer
     // Pixels are premultiplied ARGB for UpdateLayeredWindow. Side-by-side tiles are sized like taskbar
     // buttons; the stacked layout puts two devices in each column.
     public static (Bitmap Bitmap, List<Cell> Cells) Render(IReadOnlyList<BtDevice> devices, DisplayStyle style,
-        StripLayout layout, int height, bool light, int hover)
+        StripLayout layout, int height, bool light, int hover, int active = -1)
     {
         float s = height / 48f;
         using var probe = new Bitmap(1, 1);
@@ -156,13 +192,16 @@ internal static class StripRenderer
         for (int i = 0; i < cells.Count; i++)
         {
             var cell = cells[i];
-            if (i == hover)
+            if (i == active || i == hover)
             {
-                using var hoverBrush = new SolidBrush(light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255));
+                Color tint = i == active
+                    ? (light ? Color.FromArgb(34, 0, 0, 0) : Color.FromArgb(42, 255, 255, 255))
+                    : (light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255));
+                using var bgBrush = new SolidBrush(tint);
                 var r = cell.Bounds;
                 float inset = layout == StripLayout.Stacked && cell.Device is not null ? 1 * s : 4 * s;
                 using var path = RoundRect(new RectangleF(r.X + 2 * s, r.Y + inset, r.Width - 4 * s, r.Height - inset * 2), 4 * s);
-                g.FillPath(hoverBrush, path);
+                g.FillPath(bgBrush, path);
             }
 
             if (cell.Device is null)
@@ -206,6 +245,16 @@ internal static class StripRenderer
 
     // ---- Side by side: one taskbar-button-sized tile per device ----
 
+    private static float RingExtra(Ctx c, int badge, bool plugged)
+    {
+        float extra = 0;
+        if (plugged) extra = MathF.Max(extra, 1.5f * c.S + 10 * c.S * 0.62f);
+        if (badge > 0) extra = MathF.Max(extra, 2.5f * c.S + c.TextWidth(badge.ToString(), 11 * c.S * 0.75f));
+        return extra;
+    }
+
+    private static bool HasBolt(BtDevice d) => d.Plugged || d.Charging;
+
     private static List<Cell> SideCells(Ctx c, IReadOnlyList<BtDevice> devices, int[] badges, DisplayStyle style, int height)
     {
         float s = c.S, pad = 9 * s, gap = 5 * s;
@@ -213,10 +262,14 @@ internal static class StripRenderer
         float x = 0;
         for (int i = 0; i < devices.Count; i++)
         {
-            float glyphW = c.GlyphUnitWidth(16 * s, badges[i], devices[i].Plugged);
-            float w = style is DisplayStyle.Ring or DisplayStyle.Bar
-                ? MathF.Max(40 * s, glyphW + 16 * s)
-                : MathF.Max(40 * s, pad + glyphW + gap + c.TextWidth(Label(devices[i], style), 13 * s) + pad);
+            bool bolt = HasBolt(devices[i]);
+            float glyphW = c.GlyphUnitWidth(16 * s, badges[i], bolt);
+            float w = style switch
+            {
+                DisplayStyle.Ring => MathF.Max(40 * s, 22 * s + RingExtra(c, badges[i], bolt) + 16 * s),
+                DisplayStyle.Bar => MathF.Max(40 * s, glyphW + 16 * s),
+                _ => MathF.Max(40 * s, pad + glyphW + gap + c.TextWidth(Label(devices[i], style), 13 * s) + pad),
+            };
             int left = (int)MathF.Round(x);
             cells.Add(new Cell(new Rectangle(left, 0, (int)MathF.Round(x + w) - left, height), devices[i]));
             x += w;
@@ -231,31 +284,32 @@ internal static class StripRenderer
         var dev = cell.Device!;
         int pct = dev.Battery ?? 0;
         Color level = ValueColor(c, dev);
-        string glyph = Glyph(dev.Category);
+        string glyph = Glyph(dev);
+        bool bolt = HasBolt(dev);
 
         switch (style)
         {
             case DisplayStyle.Ring:
             {
-                float r = 11 * s;
-                DrawRing(c, tileMid, mid, r, 2.4f * s, pct, level);
-                c.DrawGlyphUnit(glyph, tileMid - 5.5f * s, mid, 11 * s, 0, c.Fg);
-                if (badge > 0) DrawBadgeAt(c, badge, tileMid + r + 2.5f * s, mid + r);
-                if (dev.Plugged) c.DrawPlug(tileMid + r + 1.5f * s, mid - r, 10 * s);
+                float r = 11 * s, cx = tileMid - RingExtra(c, badge, bolt) / 2f;
+                DrawRing(c, cx, mid, r, 2.4f * s, pct, level);
+                c.DrawGlyphUnit(glyph, cx - 5.5f * s, mid, 11 * s, 0, c.Fg);
+                if (badge > 0) DrawBadgeAt(c, badge, cx + r + 2.5f * s, mid + r);
+                if (bolt) c.DrawPlug(cx + r + 1.5f * s, mid - r, 10 * s, dev.Charging);
                 break;
             }
             case DisplayStyle.Bar:
             {
-                float gw = c.GlyphUnitWidth(16 * s, badge, dev.Plugged);
-                c.DrawGlyphUnit(glyph, tileMid - gw / 2, mid - 3 * s, 16 * s, badge, c.Fg, dev.Plugged);
+                float gw = c.GlyphUnitWidth(16 * s, badge, bolt);
+                c.DrawGlyphUnit(glyph, tileMid - gw / 2, mid - 3 * s, 16 * s, badge, c.Fg, bolt, dev.Charging);
                 DrawBar(c, tileMid - 10 * s, mid + 9 * s, 20 * s, 3.5f * s, pct, level);
                 break;
             }
             default:
             {
                 float gx = cell.Bounds.X + 9 * s;
-                c.DrawGlyphUnit(glyph, gx, mid, 16 * s, badge, c.Fg, dev.Plugged);
-                float tx = gx + c.GlyphUnitWidth(16 * s, badge, dev.Plugged) + 5 * s;
+                c.DrawGlyphUnit(glyph, gx, mid, 16 * s, badge, c.Fg, bolt, dev.Charging);
+                float tx = gx + c.GlyphUnitWidth(16 * s, badge, bolt) + 5 * s;
                 using var brush = new SolidBrush(level);
                 g.DrawString(Label(dev, style), c.TextFont(13 * s), brush,
                     new RectangleF(tx, mid - cell.Bounds.Height / 2f + s, cell.Bounds.Right - tx, cell.Bounds.Height), c.Left);
@@ -269,7 +323,7 @@ internal static class StripRenderer
     private static float RowContentWidth(Ctx c, BtDevice d, int badge, DisplayStyle style)
     {
         float s = c.S;
-        float glyph = c.GlyphUnitWidth(12 * s, badge, d.Plugged) + 4 * s;
+        float glyph = c.GlyphUnitWidth(12 * s, badge, HasBolt(d)) + 4 * s;
         return glyph + style switch
         {
             DisplayStyle.Ring => 12 * s,
@@ -305,8 +359,9 @@ internal static class StripRenderer
         var dev = cell.Device!;
         int pct = dev.Battery ?? 0;
         Color level = ValueColor(c, dev);
-        c.DrawGlyphUnit(Glyph(dev.Category), x, cy, 12 * s, badge, c.Fg, dev.Plugged);
-        x += c.GlyphUnitWidth(12 * s, badge, dev.Plugged) + 4 * s;
+        bool bolt = HasBolt(dev);
+        c.DrawGlyphUnit(Glyph(dev), x, cy, 12 * s, badge, c.Fg, bolt, dev.Charging);
+        x += c.GlyphUnitWidth(12 * s, badge, bolt) + 4 * s;
         switch (style)
         {
             case DisplayStyle.Ring:
@@ -354,7 +409,7 @@ internal static class StripRenderer
         c.G.DrawString(badge.ToString(), c.TextFont(px), brush, new RectangleF(x, baselineY - px, px * 2, px * 1.3f), c.Left);
     }
 
-    private static GraphicsPath RoundRect(RectangleF r, float radius)
+    internal static GraphicsPath RoundRect(RectangleF r, float radius)
     {
         float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
         var p = new GraphicsPath();

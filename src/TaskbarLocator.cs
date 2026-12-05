@@ -28,27 +28,33 @@ internal static class TaskbarLocator
     {
         try
         {
+            if (!Native.GetWindowRect(taskbar, out RECT tb) || tb.Width <= 0 || tb.Height <= 0) return null;
             int right = int.MaxValue, left = int.MinValue;
             foreach (var (cls, r) in Uia.FindInteresting(taskbar))
             {
-                if (r.Width <= 0) continue;
+                if (r.Width <= 0 || r.Height <= 0 || r.Right <= tb.Left || r.Left >= tb.Right ||
+                    r.Bottom <= tb.Top - 8 || r.Top >= tb.Bottom + 8) continue;
                 if (cls == AppButtonClass) left = Math.Max(left, r.Right);
                 else right = Math.Min(right, r.Left);
             }
             if (right == int.MaxValue) return null;
-            Native.GetWindowRect(taskbar, out RECT tb);
             return new Anchor(right, left == int.MinValue ? tb.Left : left);
         }
         catch (Exception) { return null; }
     }
 
     // Native UI Automation through its COM vtables (IUIAutomation, IUIAutomationElement,
-    // IUIAutomationElementArray, as laid out in UIAutomationClient.h).
+    // IUIAutomationElementArray, IUIAutomationCacheRequest, as laid out in UIAutomationClient.h).
+    // Slots: IUnknown Release(2); IUIAutomation ElementFromHandle(6), CreateCacheRequest(20),
+    // CreatePropertyCondition(23), CreateOrCondition(28); IUIAutomationElement FindAllBuildCache(8),
+    // get_CachedClassName(62), get_CachedBoundingRectangle(75); IUIAutomationElementArray get_Length(3),
+    // GetElement(4); IUIAutomationCacheRequest AddProperty(3), put_AutomationElementMode(11).
     private static unsafe class Uia
     {
         private static readonly Guid ClsidCUIAutomation = new("FF48DBA4-60EF-4201-AA87-54103EEF594E");
         private static readonly Guid IidIUIAutomation = new("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE");
-        private const int ClassNamePropertyId = 30012, AutomationIdPropertyId = 30011, TreeScopeDescendants = 4;
+        private const int BoundingRectanglePropertyId = 30001, AutomationIdPropertyId = 30011, ClassNamePropertyId = 30012;
+        private const int TreeScopeDescendants = 4, AutomationElementModeNone = 0;
         private const ushort VT_BSTR = 8;
 
         [StructLayout(LayoutKind.Explicit, Size = 24)]
@@ -64,7 +70,7 @@ internal static class TaskbarLocator
         [DllImport("oleaut32.dll")] private static extern void SysFreeString(IntPtr bstr);
 
         private static readonly object Gate = new();
-        private static IntPtr _automation, _condition;
+        private static IntPtr _automation, _condition, _cacheRequest;
         [ThreadStatic] private static bool _comReady;
 
         private static IntPtr Slot(IntPtr obj, int index) => (*(IntPtr**)obj)[index];
@@ -79,7 +85,7 @@ internal static class TaskbarLocator
             if (hr < 0) Marshal.ThrowExceptionForHR(hr);
         }
 
-        // App buttons (by class) and tray icons (by automation ID), with their screen rectangles.
+        // App buttons (by class) and tray icons (by automation ID), with their cached screen rectangles.
         public static List<(string ClassName, RECT Bounds)> FindInteresting(IntPtr hwnd)
         {
             EnsureReady();
@@ -87,9 +93,9 @@ internal static class TaskbarLocator
             IntPtr root = IntPtr.Zero, array = IntPtr.Zero;
             try
             {
-                // IUIAutomation::ElementFromHandle (6), IUIAutomationElement::FindAll (6)
+                // IUIAutomation::ElementFromHandle (6), IUIAutomationElement::FindAllBuildCache (8)
                 Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)Slot(_automation, 6))(_automation, hwnd, &root));
-                Check(((delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr, IntPtr*, int>)Slot(root, 6))(root, TreeScopeDescendants, _condition, &array));
+                Check(((delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr, IntPtr, IntPtr*, int>)Slot(root, 8))(root, TreeScopeDescendants, _condition, _cacheRequest, &array));
                 if (array == IntPtr.Zero) return result;
                 int count;
                 // IUIAutomationElementArray::get_Length (3), GetElement (4)
@@ -102,11 +108,11 @@ internal static class TaskbarLocator
                     {
                         RECT r;
                         IntPtr bstr = IntPtr.Zero;
-                        // IUIAutomationElement::get_CurrentClassName (30), get_CurrentBoundingRectangle (43)
-                        if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Slot(element, 30))(element, &bstr) < 0) continue;
+                        // IUIAutomationElement::get_CachedClassName (62), get_CachedBoundingRectangle (75)
+                        if (((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Slot(element, 62))(element, &bstr) < 0) continue;
                         string cls = bstr == IntPtr.Zero ? "" : Marshal.PtrToStringBSTR(bstr);
-                        SysFreeString(bstr);
-                        if (((delegate* unmanaged[Stdcall]<IntPtr, RECT*, int>)Slot(element, 43))(element, &r) < 0) continue;
+                        if (bstr != IntPtr.Zero) SysFreeString(bstr);
+                        if (((delegate* unmanaged[Stdcall]<IntPtr, RECT*, int>)Slot(element, 75))(element, &r) < 0) continue;
                         result.Add((cls, r));
                     }
                     finally { Release(element); }
@@ -130,14 +136,39 @@ internal static class TaskbarLocator
             lock (Gate)
             {
                 if (_automation != IntPtr.Zero) return;
-                Check(CoCreateInstance(ClsidCUIAutomation, IntPtr.Zero, 1 /* CLSCTX_INPROC_SERVER */, IidIUIAutomation, out var automation));
-                IntPtr a = PropertyCondition(automation, ClassNamePropertyId, AppButtonClass);
-                IntPtr b = PropertyCondition(automation, AutomationIdPropertyId, "SystemTrayIcon");
-                IntPtr c = PropertyCondition(automation, AutomationIdPropertyId, "NotifyItemIcon");
-                IntPtr ab = OrCondition(automation, a, b), abc = OrCondition(automation, ab, c);
-                Release(a); Release(b); Release(c); Release(ab);
-                _condition = abc;
-                _automation = automation;
+                IntPtr automation = IntPtr.Zero, a = IntPtr.Zero, b = IntPtr.Zero, c = IntPtr.Zero,
+                    ab = IntPtr.Zero, abc = IntPtr.Zero, cache = IntPtr.Zero;
+                try
+                {
+                    Check(CoCreateInstance(ClsidCUIAutomation, IntPtr.Zero, 1 /* CLSCTX_INPROC_SERVER */, IidIUIAutomation, out automation));
+                    a = PropertyCondition(automation, ClassNamePropertyId, AppButtonClass);
+                    b = PropertyCondition(automation, AutomationIdPropertyId, "SystemTrayIcon");
+                    c = PropertyCondition(automation, AutomationIdPropertyId, "NotifyItemIcon");
+                    ab = OrCondition(automation, a, b);
+                    abc = OrCondition(automation, ab, c);
+                    // IUIAutomation::CreateCacheRequest (20), IUIAutomationCacheRequest::AddProperty (3), put_AutomationElementMode (11)
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Slot(automation, 20))(automation, &cache));
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(cache, 3))(cache, ClassNamePropertyId));
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(cache, 3))(cache, BoundingRectanglePropertyId));
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(cache, 11))(cache, AutomationElementModeNone));
+                    _condition = abc;
+                    _cacheRequest = cache;
+                    _automation = automation;
+                }
+                catch
+                {
+                    Release(abc);
+                    Release(cache);
+                    Release(automation);
+                    throw;
+                }
+                finally
+                {
+                    Release(a);
+                    Release(b);
+                    Release(c);
+                    Release(ab);
+                }
             }
         }
 
