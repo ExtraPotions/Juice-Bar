@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace JuiceBar;
 
-internal static class Layered
+internal static unsafe class Layered
 {
     // Pushes a premultiplied ARGB bitmap to a layered window. A null position keeps the window where it is.
     public static void Apply(IntPtr hwnd, Bitmap bmp, POINT? position)
@@ -18,21 +18,29 @@ internal static class Layered
             biBitCount = 32,
         };
         IntPtr screen = Native.GetDC(IntPtr.Zero);
-        IntPtr mem = Native.CreateCompatibleDC(screen);
-        IntPtr dib = Native.CreateDIBSection(screen, ref header, 0, out IntPtr bits, IntPtr.Zero, 0);
-        IntPtr old = Native.SelectObject(mem, dib);
-        IntPtr dst = IntPtr.Zero;
+        if (screen == IntPtr.Zero) return;
+        IntPtr mem = IntPtr.Zero, dib = IntPtr.Zero, old = IntPtr.Zero, dst = IntPtr.Zero;
         try
         {
+            mem = Native.CreateCompatibleDC(screen);
+            if (mem == IntPtr.Zero) return;
+            dib = Native.CreateDIBSection(screen, ref header, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || bits == IntPtr.Zero) return;
+            old = Native.SelectObject(mem, dib);
+
             var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
             try
             {
                 int rowBytes = bmp.Width * 4;
-                var row = new byte[rowBytes];
-                for (int y = 0; y < bmp.Height; y++)
+                if (data.Stride == rowBytes)
                 {
-                    Marshal.Copy(data.Scan0 + y * data.Stride, row, 0, rowBytes);
-                    Marshal.Copy(row, 0, bits + y * rowBytes, rowBytes);
+                    long total = (long)rowBytes * bmp.Height;
+                    Buffer.MemoryCopy((void*)data.Scan0, (void*)bits, total, total);
+                }
+                else
+                {
+                    for (int y = 0; y < bmp.Height; y++)
+                        Buffer.MemoryCopy((byte*)data.Scan0 + (long)y * data.Stride, (byte*)bits + (long)y * rowBytes, rowBytes, rowBytes);
                 }
             }
             finally { bmp.UnlockBits(data); }
@@ -47,16 +55,17 @@ internal static class Layered
             }
             else
             {
-                Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, bmp.Width, bmp.Height, Native.SWP_NOMOVE | Native.SWP_NOACTIVATE);
+                Native.SetWindowPos(hwnd, IntPtr.Zero, 0, 0, bmp.Width, bmp.Height,
+                    Native.SWP_NOMOVE | Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
             }
             Native.UpdateLayeredWindow(hwnd, screen, dst, ref size, mem, ref src, 0, ref blend, Native.ULW_ALPHA);
         }
         finally
         {
             if (dst != IntPtr.Zero) Marshal.FreeHGlobal(dst);
-            Native.SelectObject(mem, old);
-            Native.DeleteObject(dib);
-            Native.DeleteDC(mem);
+            if (old != IntPtr.Zero && mem != IntPtr.Zero) Native.SelectObject(mem, old);
+            if (dib != IntPtr.Zero) Native.DeleteObject(dib);
+            if (mem != IntPtr.Zero) Native.DeleteDC(mem);
             Native.ReleaseDC(IntPtr.Zero, screen);
         }
     }

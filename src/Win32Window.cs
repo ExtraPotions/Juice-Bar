@@ -16,7 +16,7 @@ internal abstract unsafe class Win32Window
 
     public IntPtr Handle { get; private set; }
 
-    protected void Create(string className, string caption, int style, int exStyle, IntPtr parent)
+    protected void Create(string className, string caption, int style, int exStyle, IntPtr parent, uint classStyle = 0)
     {
         IntPtr instance = Native.GetModuleHandleW(null);
         if (Registered.Add(className))
@@ -26,6 +26,7 @@ internal abstract unsafe class Win32Window
                 var wc = new WNDCLASSEXW
                 {
                     cbSize = (uint)sizeof(WNDCLASSEXW),
+                    style = classStyle,
                     lpfnWndProc = (IntPtr)(delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, IntPtr, IntPtr>)&StaticWndProc,
                     hInstance = instance,
                     hCursor = Native.LoadCursorW(IntPtr.Zero, Native.IDC_ARROW),
@@ -101,17 +102,20 @@ internal sealed class UiContext : SynchronizationContext
     public const uint WM_RUN = 0x8001; // WM_APP + 1
     private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _queue = new();
     private readonly IntPtr _hwnd;
+    private readonly int _threadId = Environment.CurrentManagedThreadId;
 
     public UiContext(IntPtr hwnd) => _hwnd = hwnd;
 
     public override void Post(SendOrPostCallback d, object? state)
     {
+        if (!Native.IsWindow(_hwnd)) return;
         _queue.Enqueue((d, state));
         Native.PostMessageW(_hwnd, (int)WM_RUN, IntPtr.Zero, IntPtr.Zero);
     }
 
     public override void Send(SendOrPostCallback d, object? state)
     {
+        if (Environment.CurrentManagedThreadId == _threadId) { d(state); return; }
         using var done = new ManualResetEventSlim();
         Post(s => { try { d(s); } finally { done.Set(); } }, state);
         done.Wait();

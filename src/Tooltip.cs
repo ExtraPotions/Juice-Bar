@@ -15,7 +15,7 @@ internal sealed class Tooltip : Win32Window
         Create("JuiceBarTip", "JuiceBarTip", WS_POPUP,
             Native.WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE, owner);
 
-    public void Show(string text, int centerX, int edgeY, bool above, float scale, bool light)
+    public void Show(string text, int centerX, int edgeY, bool above, float scale, bool light, RECT bounds)
     {
         using var font = new Font("Segoe UI", 12 * scale, GraphicsUnit.Pixel);
         using var fmt = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
@@ -45,7 +45,14 @@ internal sealed class Tooltip : Win32Window
             g.DrawString(text, font, tb, padX, padY, fmt);
         }
 
-        var pos = new POINT { X = centerX - w / 2, Y = above ? edgeY - h : edgeY };
+        int margin = (int)(4 * scale);
+        int maxX = Math.Max(bounds.Left + margin, bounds.Right - w - margin);
+        int maxY = Math.Max(bounds.Top + margin, bounds.Bottom - h - margin);
+        var pos = new POINT
+        {
+            X = Math.Clamp(centerX - w / 2, bounds.Left + margin, maxX),
+            Y = Math.Clamp(above ? edgeY - h : edgeY, bounds.Top + margin, maxY),
+        };
         Layered.Apply(Handle, bmp, pos);
         if (!_visible)
         {

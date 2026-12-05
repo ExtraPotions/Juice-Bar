@@ -6,21 +6,25 @@ Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each
 
 <img src="assets/taskbar.png" width="360" alt="Juice Bar on the Windows 11 taskbar, hovering the mouse">
 
-- **Hover** a device to see its name and level.
+- **Hover** a device to see its name, level, and estimated time left or to full once steady change is observed.
+- **Click** a device to refresh now, **double-click** to open Bluetooth settings, or **drag** to reorder.
 - **Right-click** for the menu. It stays open while you change settings.
 
   <img src="assets/menu.png" width="222" alt="Right-click menu">
 
   - **Devices:** turn each device on or off.
+  - **Icons:** override any device's icon (earbuds are detected automatically).
   - **Style:** Ring, Number, Percentage or Bar.
   - **Layout:** Side by side, or Stacked (two smaller rows per column).
   - **Show on:** all monitors or a specific display.
+  - **Low battery alerts:** show a banner once when a discharging device reaches 20% or below.
   - **Start with Windows:** on or off.
-- Devices of the same type get a small number badge (1, 2, …).
-- A device plugged in by USB shows a bolt.
+- Devices are grouped by type (mouse, keyboard, audio, controller) unless reordered, and devices sharing an icon get a small number badge (1, 2, …).
+- A device plugged in by USB shows a bolt (green while actively charging, muted when plugged in).
   - Cabled Keychron mice report their live level and charging state over USB.
   - Other devices show their last Bluetooth level, dimmed.
-- A Fractal Scape headset on its USB dongle reports its level through the dongle.
+- Additional read-only battery sources: Fractal Scape USB dongle, XInput wireless controllers, Sony DualSense / DualShock 4, and Logitech HID++ 2.0 receivers and USB devices.
+- Pauses polling and layout work while the PC is locked or displays are off.
 - With nothing connected, a dim Bluetooth icon remains so the menu is always reachable.
 
 Juice Bar reads the battery values Windows already collects (Bluetooth LE battery service and hands-free headsets), so no vendor software is needed. Devices that don't report battery to Windows won't appear.
@@ -69,7 +73,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Committers and reviewers: [expDARE](https://github.com/ExtraPotions)
 - Approvers: [expDARE](https://github.com/ExtraPotions)
 
-Releases up to 1.8.1 are unsigned.
+Releases up to 1.9.0 are unsigned.
 
 ## Privacy
 

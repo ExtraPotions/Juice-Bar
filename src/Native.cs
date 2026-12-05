@@ -112,8 +112,12 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool EnumThreadWindows(uint thread, EnumWindowsProc proc, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
 
-    public const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONUP = 0x0202, WM_MOUSELEAVE = 0x02A3;
-    public const uint TME_LEAVE = 0x2, MF_POPUP = 0x10, MF_BYCOMMAND = 0x0;
+    public const int WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202,
+        WM_LBUTTONDBLCLK = 0x0203, WM_CAPTURECHANGED = 0x0215, WM_MOUSELEAVE = 0x02A3;
+    public const uint CS_DBLCLKS = 0x0008, TME_LEAVE = 0x2, MF_POPUP = 0x10, MF_BYCOMMAND = 0x0;
+
+    [DllImport("user32.dll")] public static extern IntPtr SetCapture(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ReleaseCapture();
 
     [DllImport("user32.dll")] public static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT e);
     [DllImport("user32.dll")] public static extern bool CheckMenuRadioItem(IntPtr menu, uint first, uint last, uint check, uint flags);
@@ -123,10 +127,11 @@ internal static class Native
     public const uint DIGCF_PRESENT = 0x2, DIGCF_ALLCLASSES = 0x4;
     public const int WS_CHILD = 0x40000000, WS_CLIPSIBLINGS = 0x04000000;
     public const int WS_EX_LAYERED = 0x80000, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80;
-    public const int WM_NULL = 0, WM_RBUTTONUP = 0x0205, WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
+    public const int WM_NULL = 0, WM_RBUTTONUP = 0x0205, WM_NCRBUTTONUP = 0x00A5, WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
     public const uint MF_STRING = 0x0, MF_GRAYED = 0x1, MF_SEPARATOR = 0x800;
     public const uint TPM_RETURNCMD = 0x100, TPM_RIGHTBUTTON = 0x2, TPM_BOTTOMALIGN = 0x20;
-    public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
+    public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
+    public const int HSHELL_WINDOWCREATED = 1, HSHELL_WINDOWDESTROYED = 2, HSHELL_WINDOWREPLACED = 13, HSHELL_MONITORCHANGED = 16;
     public const uint GW_CHILD = 5;
     public const int ULW_ALPHA = 2;
 
@@ -159,6 +164,9 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hwnd, ref POINT pt);
+    [DllImport("user32.dll")] public static extern bool RegisterShellHookWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool DeregisterShellHookWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int RegisterWindowMessageW(string name);
 
     [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -168,9 +176,13 @@ internal static class Native
     [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER bmi, uint usage,
         out IntPtr bits, IntPtr section, uint offset);
 
-    public const uint WM_NCDESTROY = 0x0082, WM_TIMER = 0x0113, WM_SETTINGCHANGE = 0x001A, WM_DISPLAYCHANGE = 0x007E,
-        WM_POWERBROADCAST = 0x0218, WM_DEVICECHANGE = 0x0219;
-    public const int PBT_APMRESUMESUSPEND = 7, PBT_APMRESUMEAUTOMATIC = 0x12;
+    public const uint WM_DESTROY = 0x0002, WM_CLOSE = 0x0010, WM_ENDSESSION = 0x0016, WM_NCDESTROY = 0x0082,
+        WM_TIMER = 0x0113, WM_SETTINGCHANGE = 0x001A, WM_DISPLAYCHANGE = 0x007E,
+        WM_POWERBROADCAST = 0x0218, WM_DEVICECHANGE = 0x0219, WM_WTSSESSION_CHANGE = 0x02B1;
+    public const int PBT_APMRESUMESUSPEND = 7, PBT_APMRESUMEAUTOMATIC = 0x12, PBT_POWERSETTINGCHANGE = 0x8013;
+    public const int WTS_SESSION_LOCK = 0x7, WTS_SESSION_UNLOCK = 0x8;
+    public const uint NOTIFY_FOR_THIS_SESSION = 0, DEVICE_NOTIFY_WINDOW_HANDLE = 0;
+    public static readonly Guid GuidConsoleDisplayState = new("6fe69556-704a-47a0-8f24-c28d936fda47");
     public const uint MONITOR_DEFAULTTONEAREST = 2;
     public static readonly IntPtr IDC_ARROW = new(32512);
 
@@ -195,4 +207,9 @@ internal static class Native
     [DllImport("kernel32.dll")] public static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int which);
     [DllImport("kernel32.dll")] public static extern uint GetFileType(IntPtr handle);
+
+    [DllImport("wtsapi32.dll")] public static extern bool WTSRegisterSessionNotification(IntPtr hwnd, uint flags);
+    [DllImport("wtsapi32.dll")] public static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr RegisterPowerSettingNotification(IntPtr recipient, in Guid powerSettingGuid, uint flags);
+    [DllImport("user32.dll")] public static extern bool UnregisterPowerSettingNotification(IntPtr handle);
 }
