@@ -40,7 +40,6 @@ function New-FixtureRepo([string]$Name) {
     $null = Invoke-Git $dir @("config", "core.autocrlf", "false")
     $null = Invoke-Git $dir @("config", "user.name", $ExpectedAuthor)
     $null = Invoke-Git $dir @("config", "user.email", $ExpectedEmail)
-    $null = Invoke-Git $dir @("config", "core.hooksPath", ".githooks")
     $null = Invoke-Git $dir @("add", "-A")
     $null = Invoke-Git $dir @("commit", "-q", "--no-verify", "-m", "Base fixture commit")
     return $dir
@@ -167,27 +166,27 @@ try {
     $bad = Invoke-Check $r @("-Only", "threading-safety")
     Assert-Case "threading-safety (fail: sync DeviceReader.Read)" $true $bad.Code $bad.Output "Task\.Run"
 
-    # 8b. git-identity-and-head
+    # 8b. git-identity-and-head (including forbidding repo-local core.hooksPath)
     $r = New-FixtureRepo "git-head"
     $good = Invoke-Check $r @("-Only", "git-identity-and-head")
     Assert-Case "git-identity-and-head (pass)" $false $good.Code $good.Output
-    & git -C $r config user.name "Wrong Name"
+    $null = Invoke-Git $r @("config", "core.hooksPath", ".githooks")
+    $badHooks = Invoke-Check $r @("-Only", "git-identity-and-head")
+    Assert-Case "git-identity-and-head (fail: repo-local core.hooksPath)" $true $badHooks.Code $badHooks.Output "core\.hooksPath"
+    $null = Invoke-Git $r @("config", "--unset", "core.hooksPath")
+    $null = Invoke-Git $r @("config", "user.name", "Wrong Name")
     $bad = Invoke-Check $r @("-Only", "git-identity-and-head")
     Assert-Case "git-identity-and-head (fail: wrong user.name)" $true $bad.Code $bad.Output "git user\.name"
 
-    # 9. pre-commit hook (wrong author, forbidden staged file, chaining to .git/hooks/pre-commit, valid commit)
+    # 9. pre-commit hook (invoked via -c core.hooksPath=.githooks without persisting local core.hooksPath)
     $r = New-FixtureRepo "hook-precommit"
-    $chainMarker = Join-Path $r "legacy-precommit-ran.txt"
-    $legacyPc = Join-Path $r ".git\hooks\pre-commit"
-    [IO.File]::WriteAllText($legacyPc, "#!/bin/sh`ntouch `"$($chainMarker.Replace('\', '/'))`"`n", (New-Object Text.UTF8Encoding($false)))
-
     Set-Content -LiteralPath (Join-Path $r "README.md") -Value "updated"
     $null = Invoke-Git $r @("add", "README.md")
 
     $oldAuthor = $env:GIT_AUTHOR_NAME
     try {
         $env:GIT_AUTHOR_NAME = "Wrong Author"
-        $res = Invoke-Git $r @("commit", "-m", "Valid message")
+        $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "commit", "-m", "Valid message")
         Assert-Case "hook pre-commit (fail: wrong author)" $true $res.Code $res.Output "author must be"
     } finally {
         $env:GIT_AUTHOR_NAME = $oldAuthor
@@ -195,40 +194,29 @@ try {
 
     Set-Content -LiteralPath (Join-Path $r "HANDOFF.md") -Value "secret note"
     $null = Invoke-Git $r @("add", "-f", "HANDOFF.md")
-    $res = Invoke-Git $r @("commit", "-m", "Valid message")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "commit", "-m", "Valid message")
     Assert-Case "hook pre-commit (fail: staged HANDOFF.md)" $true $res.Code $res.Output "HANDOFF\.md"
     $null = Invoke-Git $r @("reset", "-q", "HANDOFF.md")
     Remove-Item -LiteralPath (Join-Path $r "HANDOFF.md") -Force
 
-    # 10. commit-msg hook (Co-Authored-By failure + chaining + valid commit pass)
-    $cmMarker = Join-Path $r "legacy-commitmsg-ran.txt"
-    $legacyCm = Join-Path $r ".git\hooks\commit-msg"
-    [IO.File]::WriteAllText($legacyCm, "#!/bin/sh`ntouch `"$($cmMarker.Replace('\', '/'))`"`n", (New-Object Text.UTF8Encoding($false)))
-
-    $res = Invoke-Git $r @("commit", "-m", "Test commit", "-m", "Co-Authored-By: Bot <bot@example.com>")
+    # 10. commit-msg hook (Co-Authored-By failure + valid commit pass)
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "commit", "-m", "Test commit", "-m", "Co-Authored-By: Bot <bot@example.com>")
     Assert-Case "hook commit-msg (fail: Co-Authored-By)" $true $res.Code $res.Output "co-author"
 
-    $res = Invoke-Git $r @("commit", "-m", "Clean update to README")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "commit", "-m", "Clean update to README")
     Assert-Case "hook pre-commit + commit-msg (pass)" $false $res.Code $res.Output
-    $chainedBoth = (Test-Path -LiteralPath $chainMarker) -and (Test-Path -LiteralPath $cmMarker)
-    Assert-Case "hooks chain to .git/hooks/pre-commit & commit-msg" $false $(if ($chainedBoth) { 0 } else { 1 }) "chained=$chainedBoth"
 
-    # 11. pre-push hook (non-branch ref, bad author commit, chaining to .git/hooks/pre-push, valid branch push)
+    # 11. pre-push hook (non-branch ref, bad author commit, bad commit message, valid branch push)
     $bare = Join-Path $TempRoot "remote.git"
     $null = & git init --bare -q $bare 2>&1
     $r = New-FixtureRepo "hook-prepush"
     $null = Invoke-Git $r @("remote", "add", "origin", $bare)
 
-    $ppMarker = Join-Path $r "legacy-prepush-ran.txt"
-    $legacyPp = Join-Path $r ".git\hooks\pre-push"
-    [IO.File]::WriteAllText($legacyPp, "#!/bin/sh`ncat >/dev/null`ntouch `"$($ppMarker.Replace('\', '/'))`"`n", (New-Object Text.UTF8Encoding($false)))
-
-    $res = Invoke-Git $r @("push", "origin", "HEAD:refs/t3/probe")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "push", "origin", "HEAD:refs/t3/probe")
     Assert-Case "hook pre-push (fail: refs/t3/*)" $true $res.Code $res.Output "refusing remote ref"
 
-    $res = Invoke-Git $r @("push", "origin", "main")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "push", "origin", "main")
     Assert-Case "hook pre-push (pass: valid main push)" $false $res.Code $res.Output
-    Assert-Case "hook pre-push chains to .git/hooks/pre-push" $false $(if (Test-Path -LiteralPath $ppMarker) { 0 } else { 1 }) "chained=$(Test-Path -LiteralPath $ppMarker)"
 
     # Create a bad-author commit bypassing pre-commit to prove pre-push catches it
     Add-Content -LiteralPath (Join-Path $r "README.md") -Value "`nmore"
@@ -241,7 +229,7 @@ try {
     } finally {
         $env:GIT_AUTHOR_NAME = $oldAn; $env:GIT_AUTHOR_EMAIL = $oldAe
     }
-    $res = Invoke-Git $r @("push", "origin", "main")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "push", "origin", "main")
     Assert-Case "hook pre-push (fail: wrong author commit in range)" $true $res.Code $res.Output "has identity"
 
     # Reset to clean remote HEAD and test pre-push catching a Co-Authored-By commit message
@@ -249,7 +237,7 @@ try {
     Add-Content -LiteralPath (Join-Path $r "README.md") -Value "`nmore2"
     $null = Invoke-Git $r @("add", "README.md")
     $null = Invoke-Git $r @("commit", "-q", "--no-verify", "-m", "Feature", "-m", "Co-Authored-By: Someone <someone@example.com>")
-    $res = Invoke-Git $r @("push", "origin", "main")
+    $res = Invoke-Git $r @("-c", "core.hooksPath=.githooks", "push", "origin", "main")
     Assert-Case "hook pre-push (fail: Co-Authored-By in pushed commit)" $true $res.Code $res.Output "commit message policy"
 
     Write-Host ""
