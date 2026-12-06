@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+git_dir=$(git rev-parse --git-common-dir)
+legacy_hook="$git_dir/hooks/commit-msg"
+if [ -f "$legacy_hook" ]; then
+  sh "$legacy_hook" "$@"
+fi
+
+msg_file="${1:-}"
+if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
+  echo "commit-msg: missing message file" >&2
+  exit 1
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+if [ -f "$repo_root/scripts/check.ps1" ]; then
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo_root/scripts/check.ps1" -CommitMsgFile "$msg_file"
+fi
