@@ -1,12 +1,6 @@
 #!/bin/sh
 set -eu
 
-git_dir=$(git rev-parse --git-common-dir)
-legacy_hook="$git_dir/hooks/pre-commit"
-if [ -f "$legacy_hook" ]; then
-  sh "$legacy_hook" "$@"
-fi
-
 expected_name="expDARE"
 expected_email="5340947+ExtraPotions@users.noreply.github.com"
 

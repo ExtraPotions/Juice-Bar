@@ -383,6 +383,11 @@ if (-not $SkipGit) {
         if ($userName -ne $ExpectedAuthor) { $errs += "git user.name is '$userName' (expected '$ExpectedAuthor')" }
         if ($userEmail -ne $ExpectedEmail) { $errs += "git user.email is '$userEmail' (expected '$ExpectedEmail')" }
 
+        $localHooksPath = (& git -C $Root config --local --get core.hooksPath 2>$null | Out-String).Trim()
+        if ($localHooksPath) {
+            $errs += "repo-local core.hooksPath is set ('$localHooksPath'); leave it unset so global hooks dispatch .githooks/ and .git/hooks/"
+        }
+
         $null = & git -C $Root rev-parse --verify HEAD 2>$null
         if ($LASTEXITCODE -eq 0) {
             $authorId = (& git -C $Root show -s --format='%an <%ae>' HEAD 2>$null | Out-String).Trim()
