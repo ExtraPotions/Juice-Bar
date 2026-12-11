@@ -324,7 +324,7 @@ Run-Check "workflow-hardening" {
     if ($wf -notmatch '(?m)^\s*persist-credentials:\s*false\s*$') { $errs += "build.yml checkout must set persist-credentials: false" }
     foreach ($m in [regex]::Matches($wf, '(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)')) {
         $ref = $m.Groups[1].Value.Trim('"', "'")
-        if ($ref -notmatch '^(actions/[A-Za-z0-9_.-]+|signpath/github-action-submit-signing-request)@[0-9a-f]{40}$') {
+        if ($ref -notmatch '^actions/[A-Za-z0-9_.-]+@[0-9a-f]{40}$') {
             $errs += "Workflow action must be SHA-pinned and allowlisted: $ref"
         }
     }

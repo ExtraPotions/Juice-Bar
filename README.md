@@ -64,16 +64,13 @@ The exe lands in `publish\JuiceBar.exe`.
 | `JuiceBar.exe --startup on\|off` | Turn start with Windows on or off |
 | `JuiceBar.exe --render <file.png>` | Export a sheet of every style in both themes |
 
-## Code signing policy
+## Verifying a download
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+Juice Bar is not code signed, so Windows SmartScreen may warn on first run. Every release after 1.9.0 is built by GitHub Actions from this repository and carries a signed build provenance attestation. To check that a download came from that build:
 
-- Release builds come only from this repository, built by GitHub Actions on GitHub-hosted runners.
-- Every signing request is approved by hand.
-- Committers and reviewers: [expDARE](https://github.com/ExtraPotions)
-- Approvers: [expDARE](https://github.com/ExtraPotions)
-
-Releases up to 1.9.0 are unsigned.
+```
+gh attestation verify JuiceBar.exe --repo ExtraPotions/Juice-Bar
+```
 
 ## Privacy
 
