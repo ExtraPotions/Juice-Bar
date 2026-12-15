@@ -92,17 +92,19 @@ internal sealed unsafe class TrayIcon : IDisposable
     {
         if (_hwnd == IntPtr.Zero) return;
         EnsureIcon();
+        // Register with the clean app name so Windows 11 Taskbar Settings records InitialTooltip = "Juice Bar".
         var data = CreateData(Native.NIF_MESSAGE | Native.NIF_ICON | Native.NIF_TIP | Native.NIF_SHOWTIP);
         data.uCallbackMessage = WM_TRAY;
         data.hIcon = _icon;
-        WriteTip(ref data, tip);
+        WriteTip(ref data, "Juice Bar");
         if (!Native.Shell_NotifyIconW(Native.NIM_ADD, ref data)) return;
 
         var ver = CreateData(0);
         ver.uVersion = Native.NOTIFYICON_VERSION_4;
         Native.Shell_NotifyIconW(Native.NIM_SETVERSION, ref ver);
         _added = true;
-        _tip = tip;
+        _tip = "Juice Bar";
+        if (tip != _tip) UpdateTip(tip);
     }
 
     private void UpdateTip(string tip)

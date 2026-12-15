@@ -9,10 +9,11 @@
     <AssemblyName>JuiceBar</AssemblyName>
     <RootNamespace>JuiceBar</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.10.0</Version>
+    <Version>1.10.1</Version>
     <Authors>expDARE</Authors>
     <Company>ExtraPotions</Company>
     <Product>Juice Bar</Product>
+    <AssemblyTitle>Juice Bar</AssemblyTitle>
     <ApplicationIcon>assets/JuiceBar.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <DebugType>none</DebugType>

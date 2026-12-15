@@ -117,7 +117,7 @@ internal struct PAINTSTRUCT
     public unsafe fixed byte rgbReserved[32];
 }
 
-[StructLayout(LayoutKind.Sequential)]
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
 internal unsafe struct NOTIFYICONDATAW
 {
     public uint cbSize;
