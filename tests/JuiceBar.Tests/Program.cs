@@ -120,6 +120,12 @@ Test("AlertBanner: full charge alert requires prior charging or <100% observatio
 
 // ---- TrayIcon.FormatTooltip ----
 
+Test("TrayIcon: NOTIFYICONDATAW is blittable UTF-16 (976 bytes on x64)", () =>
+{
+    AssertEqual(976, System.Runtime.InteropServices.Marshal.SizeOf<NOTIFYICONDATAW>(), "Marshal.SizeOf");
+    AssertEqual(976, System.Runtime.CompilerServices.Unsafe.SizeOf<NOTIFYICONDATAW>(), "Unsafe.SizeOf");
+});
+
 Test("TrayIcon: empty list formats idle text", () =>
 {
     string tip = TrayIcon.FormatTooltip(Array.Empty<BtDevice>(), "No Bluetooth devices connected");
