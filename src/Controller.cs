@@ -11,9 +11,6 @@ namespace JuiceBar;
 // attached to Explorer's: anything slow (device enumeration, UI Automation) runs off this thread.
 internal sealed class Controller : Win32Window, IDisposable
 {
-    private const int CmdStyleFirst = 10, CmdMonitorAll = 20, CmdMonitorFirst = 21, CmdLayoutFirst = 40,
-        CmdDeviceFirst = 100, CmdIconFirst = 1000, IconStride = 16;
-    private const int CmdBluetooth = 2, CmdStartup = 3, CmdExit = 4, CmdLowBattery = 5;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "JuiceBar";
 
@@ -31,13 +28,20 @@ internal sealed class Controller : Win32Window, IDisposable
     private readonly HashSet<IntPtr> _refused = new();
     private readonly Tooltip _tooltip;
     private readonly AlertBanner _alert;
+    private readonly Flyout _flyout;
+    private readonly SettingsMenu _menu;
+    private readonly TrayIcon _tray;
     private readonly BatteryTracker _tracker = new();
     private readonly HashSet<string> _alerted = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<BtDevice> _alertQueue = new();
+    private readonly HashSet<string> _seenCharging = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _fullAlerted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<(BtDevice Device, bool FullCharge)> _alertQueue = new();
     private readonly Settings _settings = Settings.Load();
     private List<BtDevice> _devices = new();
     private int _devicesVersion;
+    private DwmBackdrop.ThemeSnapshot _theme = DwmBackdrop.ReadTheme();
     private bool _light = StripRenderer.TaskbarIsLight();
+    private int _themeVersion;
     private bool _reading, _pollPending, _exiting, _locked, _displayOff;
     private int _scanning;
     private volatile IntPtr[] _taskbarHandles = Array.Empty<IntPtr>();
@@ -53,23 +57,35 @@ internal sealed class Controller : Win32Window, IDisposable
         Create("JuiceBarController", "JuiceBar", 0, 0, IntPtr.Zero);
         _ui = new UiContext(Handle);
         SynchronizationContext.SetSynchronizationContext(_ui);
-        ApplyMenuTheme();
         _tooltip = new Tooltip(Handle);
         _alert = new AlertBanner(Handle) { OnDismissed = PumpAlerts };
+        _flyout = new Flyout(this);
+        _menu = new SettingsMenu(this);
+        _tray = new TrayIcon(Handle);
+        if (_settings.Monitor == Settings.TrayOnlyMonitor && !_settings.TrayIcon) _settings.TrayIcon = true;
+        // Initialize timer before registering power/session notifications, which can fire immediately.
+        _anchorTimer = new System.Threading.Timer(_ => ScanAnchors(), null, Timeout.Infinite, Timeout.Infinite);
         _shellHookRegistered = Native.RegisterShellHookWindow(Handle);
         _wtsRegistered = Native.WTSRegisterSessionNotification(Handle, Native.NOTIFY_FOR_THIS_SESSION);
         _powerNotify = Native.RegisterPowerSettingNotification(Handle, Native.GuidConsoleDisplayState, Native.DEVICE_NOTIFY_WINDOW_HANDLE);
-        Native.SetTimer(Handle, (UIntPtr)TimerLayout, 1000, IntPtr.Zero);
-        Native.SetTimer(Handle, (UIntPtr)TimerPoll, 30_000, IntPtr.Zero);
-        Layout();
-        _anchorTimer = new System.Threading.Timer(_ => ScanAnchors(), null, 0, _shellHookRegistered ? 15_000 : 3_000);
-        Poll();
+        if (!Paused)
+        {
+            Native.SetTimer(Handle, (UIntPtr)TimerLayout, 1000, IntPtr.Zero);
+            Native.SetTimer(Handle, (UIntPtr)TimerPoll, 30_000, IntPtr.Zero);
+            Layout();
+            _anchorTimer.Change(0, _shellHookRegistered ? 15_000 : 3_000);
+            Poll();
+        }
+        else Layout();
     }
 
     public Settings Settings => _settings;
     public bool Light => _light;
+    public int ThemeVersion => _themeVersion;
     public int DevicesVersion => _devicesVersion;
     public IReadOnlyList<BtDevice> Visible { get; private set; } = Array.Empty<BtDevice>();
+    public IReadOnlyList<BtDevice> AllDevices => _devices;
+    public IReadOnlyList<Taskbar> Taskbars => _taskbars;
 
     public void ForcePoll() => Poll();
 
@@ -89,7 +105,7 @@ internal sealed class Controller : Win32Window, IDisposable
                 _devices = enriched;
                 RecomputeVisible();
             }
-            CheckLowBatteryAlerts();
+            CheckAlerts();
         }
         catch (Exception e) { Program.Log($"poll: {e}"); }
         finally
@@ -115,6 +131,8 @@ internal sealed class Controller : Win32Window, IDisposable
             .ToList();
         _devicesVersion++;
         Layout();
+        _flyout.Refresh();
+        _menu.Refresh();
     }
 
     public void ReorderVisible(int from, int to)
@@ -135,17 +153,24 @@ internal sealed class Controller : Win32Window, IDisposable
         Visible = list;
         _devicesVersion++;
         Layout();
+        _flyout.Refresh();
+        _menu.Refresh();
     }
 
     public void SaveOrder() => _settings.Save();
 
-    private void CheckLowBatteryAlerts()
+    private void CheckAlerts()
     {
+        int threshold = _settings.EffectiveLowBatteryThreshold;
         foreach (var d in _devices)
         {
-            if (AlertBanner.UpdateAlertState(d, _settings.LowBatteryAlerts, IsHidden(d), _alerted) &&
-                !_alertQueue.Any(q => string.Equals(q.Address, d.Address, StringComparison.OrdinalIgnoreCase)))
-                _alertQueue.Enqueue(d);
+            bool hidden = IsHidden(d);
+            if (AlertBanner.UpdateAlertState(d, threshold, hidden, _alerted) &&
+                !_alertQueue.Any(q => !q.FullCharge && string.Equals(q.Device.Address, d.Address, StringComparison.OrdinalIgnoreCase)))
+                _alertQueue.Enqueue((d, false));
+            if (AlertBanner.UpdateFullChargeState(d, _settings.FullChargeAlerts, hidden, _seenCharging, _fullAlerted) &&
+                !_alertQueue.Any(q => q.FullCharge && string.Equals(q.Device.Address, d.Address, StringComparison.OrdinalIgnoreCase)))
+                _alertQueue.Enqueue((d, true));
         }
         PumpAlerts();
     }
@@ -167,29 +192,155 @@ internal sealed class Controller : Win32Window, IDisposable
         else if (_anchors.TryGetValue(primary.Handle, out var a))
             rightEdgeX = a.Right;
 
-        _alert.Show(next, rightEdgeX, above ? tb.Top - gap : tb.Bottom + gap, above, scale, _light, screen);
+        _alert.Show(next.Device, rightEdgeX, above ? tb.Top - gap : tb.Bottom + gap, above, scale, _light, screen,
+            next.FullCharge, _settings.Backdrop);
     }
 
     private static bool Showable(BtDevice d) => (d.Connected && d.Battery is not null) || d.Plugged;
 
-    public string Describe(BtDevice d)
+    public string? FormatEta(BtDevice d) => _tracker.TryFormatEstimate(d);
+
+    public void ToggleTrayIcon()
     {
-        string text = (d.Plugged, d.Connected, d.Battery) switch
-        {
-            _ when d.LiveUsb => $"{d.Name}: {d.Battery}%, {(d.Charging ? "charging" : "plugged in")}",
-            (true, true, int b) => $"{d.Name}: {b}%, plugged in",
-            (true, false, int b) => $"{d.Name}: plugged in, last {b}%",
-            (true, _, null) => $"{d.Name}: plugged in",
-            (_, _, var b) => $"{d.Name}: {b}%",
-        };
-        return _tracker.TryFormatEstimate(d) is string eta ? $"{text} ({eta})" : text;
+        _settings.TrayIcon = !_settings.TrayIcon;
+        if (!_settings.TrayIcon && _settings.Monitor == Settings.TrayOnlyMonitor)
+            _settings.Monitor = Settings.PrimaryMonitor;
+        _settings.Save();
+        _tray.Sync(_settings.TrayIcon, TrayTip());
+        Layout();
+        ScheduleAnchorScan(250);
     }
 
-    private bool IsHidden(BtDevice d) => _settings.Hidden.Contains(d.Address, StringComparer.OrdinalIgnoreCase);
+    public void ToggleFullChargeAlerts()
+    {
+        _settings.FullChargeAlerts = !_settings.FullChargeAlerts;
+        _settings.Save();
+        if (!_settings.FullChargeAlerts) _fullAlerted.Clear();
+        else CheckAlerts();
+    }
+
+    public void ToggleStripGlassPlate()
+    {
+        _settings.StripGlassPlate = !_settings.StripGlassPlate;
+        _settings.Save();
+        Layout();
+    }
+
+    public void SetBackdrop(BackdropStyle style)
+    {
+        _settings.Backdrop = style;
+        _settings.Save();
+    }
+
+    public void SetStripOpacity(int pct)
+    {
+        _settings.StripOpacity = pct;
+        _settings.Save();
+        Layout();
+    }
+
+    public void SetLowBatteryThreshold(int threshold)
+    {
+        if (threshold <= 0)
+        {
+            _settings.LowBatteryAlerts = false;
+            _alerted.Clear();
+            _settings.Save();
+            _alertQueue.Clear();
+            _alert.Hide();
+            return;
+        }
+        _settings.LowBatteryAlerts = true;
+        _settings.LowBatteryThreshold = threshold;
+        _alerted.Clear();
+        _settings.Save();
+        CheckAlerts();
+    }
+
+    public void SetStyle(DisplayStyle style)
+    {
+        _settings.Style = style;
+        _settings.Save();
+        Layout();
+    }
+
+    public void SetLayout(StripLayout layout)
+    {
+        _settings.Layout = layout;
+        _settings.Save();
+        Layout();
+    }
+
+    public void SetMonitor(string monitor)
+    {
+        _settings.Monitor = monitor;
+        if (monitor == Settings.TrayOnlyMonitor) _settings.TrayIcon = true;
+        _settings.Save();
+        _tray.Sync(_settings.TrayIcon, TrayTip());
+        Layout();
+        TriggerAnchorScan();
+    }
+
+    public void SetFlyoutMode(FlyoutMode mode)
+    {
+        _settings.Flyout = mode;
+        _settings.Save();
+    }
+
+    public void ToggleDeviceHidden(string address)
+    {
+        if (_settings.Hidden.Contains(address, StringComparer.OrdinalIgnoreCase))
+            _settings.Hidden.RemoveAll(x => string.Equals(x, address, StringComparison.OrdinalIgnoreCase));
+        else
+            _settings.Hidden.Add(address);
+        _settings.Save();
+        RecomputeVisible();
+    }
+
+    public void SetDeviceIcon(string address, DeviceIcon icon)
+    {
+        _settings.SetIcon(address, icon);
+        _settings.Save();
+        RecomputeVisible();
+    }
+
+    public void ResetOrder()
+    {
+        _settings.Order.Clear();
+        _settings.Save();
+        RecomputeVisible();
+    }
+
+    private IntPtr ResolveTaskbar(IntPtr? taskbarHwnd) =>
+        taskbarHwnd is IntPtr h && h != IntPtr.Zero && Native.IsWindow(h)
+            ? h
+            : (_taskbars.FirstOrDefault(t => t.IsPrimary) ?? _taskbars.FirstOrDefault())?.Handle ?? IntPtr.Zero;
+
+    private void ToggleFlyout(POINT? anchor, IntPtr? taskbarHwnd = null)
+    {
+        IntPtr tbHwnd = ResolveTaskbar(taskbarHwnd);
+        if (tbHwnd == IntPtr.Zero || !Native.GetWindowRect(tbHwnd, out RECT tb) || tb.Height <= 0)
+        {
+            ShowMenu(anchor, taskbarHwnd);
+            return;
+        }
+        _tooltip.Hide();
+        _menu.Hide();
+        _flyout.Toggle(anchor, tbHwnd, tb, Monitors.Bounds(tb));
+    }
+
+    public bool PopupVisible => _flyout.IsVisible || _menu.IsVisible;
+    public void HideFlyout() => _flyout.Hide();
+
+    public bool IsHidden(BtDevice d) => _settings.Hidden.Contains(d.Address, StringComparer.OrdinalIgnoreCase);
+
+    public bool IsSelectedTaskbar(Taskbar t) => Selected(t);
 
     public string IdleText => _devices.Any(Showable)
         ? "All devices turned off"
         : "No Bluetooth devices connected";
+
+    private string TrayTip() => TrayIcon.FormatTooltip(Visible, IdleText);
 
     private void ScheduleAnchorScan(uint delayMs = 250)
     {
@@ -222,6 +373,7 @@ internal sealed class Controller : Win32Window, IDisposable
     private bool Selected(Taskbar t) => _settings.Monitor switch
     {
         Settings.AllMonitors => true,
+        Settings.TrayOnlyMonitor => false,
         Settings.PrimaryMonitor => t.IsPrimary,
         var name when _taskbars.Any(x => string.Equals(name, x.DeviceName, StringComparison.OrdinalIgnoreCase))
             => string.Equals(name, t.DeviceName, StringComparison.OrdinalIgnoreCase),
@@ -272,25 +424,32 @@ internal sealed class Controller : Win32Window, IDisposable
             _anchors.TryGetValue(t.Handle, out var anchor);
             strip.Update(_anchors.ContainsKey(t.Handle) ? anchor : null);
         }
+        _tray.Sync(_settings.TrayIcon, TrayTip());
     }
 
-    private void Rebuild()
+    private void Rebuild(bool taskbarCreated = false)
     {
         _refused.Clear();
         _anchors = new();
         foreach (var s in _strips.Values) s.Destroy();
         _strips.Clear();
         _tooltip.Hide();
+        _flyout.Hide();
+        _menu.Hide();
+        if (taskbarCreated) _tray.OnTaskbarCreated(_settings.TrayIcon, TrayTip());
+        else _tray.RefreshIcon(_settings.TrayIcon, TrayTip());
         Layout();
         TriggerAnchorScan();
     }
 
-    public void ShowTip(string text, int centerX, RECT taskbar)
+    public void ShowTip(BtDevice? device, int centerX, RECT taskbar)
     {
         var screen = Monitors.Bounds(taskbar);
         bool above = taskbar.Top > screen.Top + screen.Height / 2;
         int gap = (int)(8 * taskbar.Height / 48f);
-        _tooltip.Show(text, centerX, above ? taskbar.Top - gap : taskbar.Bottom + gap, above, taskbar.Height / 48f, _light, screen);
+        string? eta = device is not null ? _tracker.TryFormatEstimate(device) : null;
+        _tooltip.Show(device, IdleText, eta, centerX, above ? taskbar.Top - gap : taskbar.Bottom + gap, above,
+            taskbar.Height / 48f, _light, screen, _settings.Backdrop);
     }
 
     public void HideTip() => _tooltip.Hide();
@@ -301,23 +460,16 @@ internal sealed class Controller : Win32Window, IDisposable
         catch (System.ComponentModel.Win32Exception) { }
     }
 
-    private void ApplyMenuTheme()
-    {
-        try
-        {
-            Native.SetPreferredAppMode(_light ? 3 /* ForceLight */ : 2 /* ForceDark */);
-            Native.FlushMenuThemes();
-        }
-        catch (EntryPointNotFoundException) { }
-    }
-
     private void OnPreferenceChanged()
     {
-        bool light = StripRenderer.TaskbarIsLight();
-        if (light == _light) return;
-        _light = light;
-        ApplyMenuTheme();
+        var theme = DwmBackdrop.ReadTheme();
+        if (theme == _theme) return;
+        _theme = theme;
+        _light = theme.Light;
+        _themeVersion++;
         Layout();
+        _flyout.Refresh();
+        _menu.Refresh();
     }
 
     private void UpdateIdleState(bool locked, bool displayOff)
@@ -336,10 +488,13 @@ internal sealed class Controller : Win32Window, IDisposable
                     Native.KillTimer(Handle, (UIntPtr)id);
             _tooltip.Hide();
             _alert.Hide();
+            _flyout.Hide();
+            _menu.Hide();
         }
         else
         {
             if (_exiting || Handle == IntPtr.Zero) return;
+            _tracker.ResetGaps();
             Native.SetTimer(Handle, (UIntPtr)TimerLayout, 1000, IntPtr.Zero);
             Native.SetTimer(Handle, (UIntPtr)TimerPoll, 30_000, IntPtr.Zero);
             _anchorTimer.Change(0, _shellHookRegistered ? 15_000 : 3_000);
@@ -354,7 +509,7 @@ internal sealed class Controller : Win32Window, IDisposable
     {
         if (msg == (uint)_taskbarCreated)
         {
-            Rebuild();
+            Rebuild(taskbarCreated: true);
             return IntPtr.Zero;
         }
         if (msg == (uint)_shellHook)
@@ -368,6 +523,18 @@ internal sealed class Controller : Win32Window, IDisposable
         {
             case UiContext.WM_RUN:
                 _ui.Drain();
+                return IntPtr.Zero;
+            case TrayIcon.WM_TRAY:
+                uint trayEvent = (uint)(lParam.ToInt64() & 0xFFFF);
+                if (trayEvent is Native.WM_CONTEXTMENU or Native.NIN_SELECT or Native.NIN_KEYSELECT)
+                {
+                    var pt = new POINT { X = (short)(wParam.ToInt64() & 0xFFFF), Y = (short)((wParam.ToInt64() >> 16) & 0xFFFF) };
+                    POINT? anchor = pt.X != 0 || pt.Y != 0 ? pt : null;
+                    if (trayEvent == Native.WM_CONTEXTMENU || _settings.Flyout == FlyoutMode.Off)
+                        ShowMenu(anchor);
+                    else
+                        ToggleFlyout(anchor);
+                }
                 return IntPtr.Zero;
             case Native.WM_CLOSE:
                 _exiting = true;
@@ -415,6 +582,7 @@ internal sealed class Controller : Win32Window, IDisposable
                     UpdateIdleState(_locked, Marshal.ReadInt32(lParam, 20) == 0);
                 break;
             case Native.WM_POWERBROADCAST when (int)wParam is Native.PBT_APMRESUMEAUTOMATIC or Native.PBT_APMRESUMESUSPEND:
+                _tracker.ResetGaps();
                 Poll();
                 if (!Paused) Native.SetTimer(Handle, (UIntPtr)TimerDeviceChange, 3000, IntPtr.Zero);
                 break;
@@ -422,235 +590,16 @@ internal sealed class Controller : Win32Window, IDisposable
         return null;
     }
 
-    private HookProc? _menuHook; // kept alive while the menu loop runs
-
-    // Settings items apply immediately and keep the menu open (a message-filter hook swallows the
-    // click inside the menu loop); Bluetooth settings and Exit close it as usual.
-    public void ShowMenu()
+    public void ShowMenu(POINT? anchor = null, IntPtr? taskbarHwnd = null)
     {
+        IntPtr tbHwnd = ResolveTaskbar(taskbarHwnd);
+        if (tbHwnd == IntPtr.Zero || !Native.GetWindowRect(tbHwnd, out RECT tb) || tb.Height <= 0) return;
         _tooltip.Hide();
-        IntPtr menu = Native.CreatePopupMenu(), styleMenu = Native.CreatePopupMenu(), monitorMenu = Native.CreatePopupMenu(),
-            layoutMenu = Native.CreatePopupMenu(), deviceMenu = Native.CreatePopupMenu(), iconMenu = Native.CreatePopupMenu();
-        IntPtr hook = IntPtr.Zero;
-        try
-        {
-            var styles = Enum.GetValues<DisplayStyle>();
-            for (int i = 0; i < styles.Length; i++)
-                Native.AppendMenuW(styleMenu, Native.MF_STRING, (UIntPtr)(CmdStyleFirst + i), styles[i].ToString());
-            void CheckStyle() => Native.CheckMenuRadioItem(styleMenu, CmdStyleFirst, (uint)(CmdStyleFirst + styles.Length - 1),
-                (uint)(CmdStyleFirst + (int)_settings.Style), Native.MF_BYCOMMAND);
-            CheckStyle();
-
-            var layouts = Enum.GetValues<StripLayout>();
-            for (int i = 0; i < layouts.Length; i++)
-                Native.AppendMenuW(layoutMenu, Native.MF_STRING, (UIntPtr)(CmdLayoutFirst + i),
-                    layouts[i] == StripLayout.SideBySide ? "Side by side" : "Stacked");
-            void CheckLayout() => Native.CheckMenuRadioItem(layoutMenu, CmdLayoutFirst, (uint)(CmdLayoutFirst + layouts.Length - 1),
-                (uint)(CmdLayoutFirst + (int)_settings.Layout), Native.MF_BYCOMMAND);
-            CheckLayout();
-
-            // Every paired device, so one can be turned off or assigned an icon before it next connects.
-            var devices = _devices.Take(CmdIconFirst - CmdDeviceFirst).ToList();
-            var icons = Enum.GetValues<DeviceIcon>();
-            var iconSubMenus = new List<IntPtr>(devices.Count);
-            // Escaped so "&" doesn't underline the next letter and a tab doesn't split the label.
-            string SafeName(BtDevice d) => d.Name.Replace("&", "&&").Replace('\t', ' ');
-            string DeviceLabel(BtDevice d) => $"{SafeName(d)}\t{(IsHidden(d) ? "Off" : "On")}";
-            void CheckIcon(int idx, IntPtr subMenu)
-            {
-                uint first = (uint)(CmdIconFirst + idx * IconStride);
-                Native.CheckMenuRadioItem(subMenu, first, first + (uint)(icons.Length - 1),
-                    first + (uint)(int)_settings.GetIcon(devices[idx].Address), Native.MF_BYCOMMAND);
-            }
-            for (int i = 0; i < devices.Count; i++)
-            {
-                Native.AppendMenuW(deviceMenu, Native.MF_STRING, (UIntPtr)(CmdDeviceFirst + i), DeviceLabel(devices[i]));
-                IntPtr sub = Native.CreatePopupMenu();
-                int idBase = CmdIconFirst + i * IconStride;
-                for (int k = 0; k < icons.Length; k++)
-                    Native.AppendMenuW(sub, Native.MF_STRING, (UIntPtr)(idBase + k), icons[k].ToString());
-                CheckIcon(i, sub);
-                iconSubMenus.Add(sub);
-                Native.AppendMenuW(iconMenu, Native.MF_POPUP, (UIntPtr)(ulong)sub, SafeName(devices[i]));
-            }
-            if (devices.Count == 0)
-            {
-                Native.AppendMenuW(deviceMenu, Native.MF_STRING | Native.MF_GRAYED, UIntPtr.Zero, "No paired devices");
-                Native.AppendMenuW(iconMenu, Native.MF_STRING | Native.MF_GRAYED, UIntPtr.Zero, "No paired devices");
-            }
-
-            var taskbars = _taskbars.OrderBy(t => DisplayNumber(t.DeviceName)).ToList();
-            Native.AppendMenuW(monitorMenu, Native.MF_STRING, (UIntPtr)CmdMonitorAll, "All monitors");
-            for (int i = 0; i < taskbars.Count; i++)
-            {
-                var t = taskbars[i];
-                Native.AppendMenuW(monitorMenu, Native.MF_STRING, (UIntPtr)(CmdMonitorFirst + i),
-                    $"Display {DisplayNumber(t.DeviceName)}" + (t.IsPrimary ? " (main)" : ""));
-            }
-            void CheckMonitor()
-            {
-                int id = CmdMonitorAll;
-                if (_settings.Monitor != Settings.AllMonitors)
-                    for (int i = 0; i < taskbars.Count; i++)
-                        if (Selected(taskbars[i])) { id = CmdMonitorFirst + i; break; }
-                Native.CheckMenuRadioItem(monitorMenu, CmdMonitorAll, (uint)(CmdMonitorFirst + taskbars.Count - 1), (uint)id, Native.MF_BYCOMMAND);
-            }
-            CheckMonitor();
-
-            string StartupLabel() => StartupEnabled() ? "Start with Windows: On" : "Start with Windows: Off";
-            string AlertsLabel() => _settings.LowBatteryAlerts ? "Low battery alerts: On" : "Low battery alerts: Off";
-            Native.AppendMenuW(menu, Native.MF_POPUP, (UIntPtr)(ulong)deviceMenu, "Devices");
-            Native.AppendMenuW(menu, Native.MF_POPUP, (UIntPtr)(ulong)iconMenu, "Icons");
-            Native.AppendMenuW(menu, Native.MF_POPUP, (UIntPtr)(ulong)styleMenu, "Style");
-            Native.AppendMenuW(menu, Native.MF_POPUP, (UIntPtr)(ulong)layoutMenu, "Layout");
-            Native.AppendMenuW(menu, Native.MF_POPUP, (UIntPtr)(ulong)monitorMenu, "Show on");
-            Native.AppendMenuW(menu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
-            Native.AppendMenuW(menu, Native.MF_STRING, (UIntPtr)CmdBluetooth, "Bluetooth settings");
-            Native.AppendMenuW(menu, Native.MF_STRING, (UIntPtr)CmdLowBattery, AlertsLabel());
-            Native.AppendMenuW(menu, Native.MF_STRING, (UIntPtr)CmdStartup, StartupLabel());
-            Native.AppendMenuW(menu, Native.MF_STRING, (UIntPtr)CmdExit, "Exit");
-
-            // Applies a settings command and refreshes its menu item. Returns false for commands that close the menu.
-            bool Apply(int cmd)
-            {
-                if (cmd >= CmdDeviceFirst && cmd < CmdDeviceFirst + devices.Count)
-                {
-                    var d = devices[cmd - CmdDeviceFirst];
-                    if (IsHidden(d)) _settings.Hidden.RemoveAll(x => string.Equals(x, d.Address, StringComparison.OrdinalIgnoreCase));
-                    else _settings.Hidden.Add(d.Address);
-                    _settings.Save();
-                    RecomputeVisible();
-                    Native.ModifyMenuW(deviceMenu, (uint)cmd, Native.MF_BYCOMMAND | Native.MF_STRING, (UIntPtr)cmd, DeviceLabel(d));
-                }
-                else if (cmd >= CmdIconFirst && cmd < CmdIconFirst + devices.Count * IconStride)
-                {
-                    int idx = (cmd - CmdIconFirst) / IconStride;
-                    int iconIdx = (cmd - CmdIconFirst) % IconStride;
-                    if (iconIdx < icons.Length)
-                    {
-                        _settings.SetIcon(devices[idx].Address, icons[iconIdx]);
-                        _settings.Save();
-                        RecomputeVisible();
-                        CheckIcon(idx, iconSubMenus[idx]);
-                    }
-                }
-                else if (cmd >= CmdLayoutFirst && cmd < CmdLayoutFirst + layouts.Length)
-                {
-                    _settings.Layout = layouts[cmd - CmdLayoutFirst];
-                    _settings.Save();
-                    Layout();
-                    CheckLayout();
-                }
-                else if (cmd >= CmdStyleFirst && cmd < CmdStyleFirst + styles.Length)
-                {
-                    _settings.Style = styles[cmd - CmdStyleFirst];
-                    _settings.Save();
-                    Layout();
-                    CheckStyle();
-                }
-                else if (cmd == CmdMonitorAll || (cmd >= CmdMonitorFirst && cmd < CmdMonitorFirst + taskbars.Count))
-                {
-                    _settings.Monitor = cmd == CmdMonitorAll ? Settings.AllMonitors : taskbars[cmd - CmdMonitorFirst].DeviceName;
-                    _settings.Save();
-                    Layout();
-                    TriggerAnchorScan();
-                    CheckMonitor();
-                }
-                else if (cmd == CmdLowBattery)
-                {
-                    _settings.LowBatteryAlerts = !_settings.LowBatteryAlerts;
-                    _settings.Save();
-                    if (!_settings.LowBatteryAlerts) { _alertQueue.Clear(); _alert.Hide(); }
-                    Native.ModifyMenuW(menu, CmdLowBattery, Native.MF_BYCOMMAND | Native.MF_STRING, (UIntPtr)CmdLowBattery, AlertsLabel());
-                }
-                else if (cmd == CmdStartup)
-                {
-                    SetStartup(!StartupEnabled());
-                    Native.ModifyMenuW(menu, CmdStartup, Native.MF_BYCOMMAND | Native.MF_STRING, (UIntPtr)CmdStartup, StartupLabel());
-                }
-                else return false;
-                return true;
-            }
-
-            _menuHook = (code, w, l) =>
-            {
-                if (code == Native.MSGF_MENU)
-                {
-                    var msg = Marshal.PtrToStructure<MSG>(l);
-                    (IntPtr wnd, int id) target = (IntPtr.Zero, -1);
-                    if (msg.message is Native.WM_LBUTTONUP or 0x00A2 /* WM_NCLBUTTONUP */ or
-                        Native.WM_RBUTTONUP or Native.WM_NCRBUTTONUP) target = ItemAtPoint(msg.pt);
-                    else if (msg.message == Native.WM_KEYDOWN && (int)msg.wParam is 0x0D or 0x20) target = HighlightedItem();
-                    if (target.id > 0 && Apply(target.id))
-                    {
-                        Native.InvalidateRect(target.wnd, IntPtr.Zero, true);
-                        return (IntPtr)1;
-                    }
-                }
-                return Native.CallNextHookEx(IntPtr.Zero, code, w, l);
-            };
-            hook = Native.SetWindowsHookExW(Native.WH_MSGFILTER, _menuHook, IntPtr.Zero, Native.GetCurrentThreadId());
-
-            Native.GetCursorPos(out POINT pt);
-            Native.SetForegroundWindow(Handle);
-            int cmd = Native.TrackPopupMenuEx(menu, Native.TPM_RETURNCMD | Native.TPM_RIGHTBUTTON | Native.TPM_BOTTOMALIGN,
-                pt.X, pt.Y, Handle, IntPtr.Zero);
-            Native.PostMessageW(Handle, Native.WM_NULL, IntPtr.Zero, IntPtr.Zero);
-
-            switch (cmd)
-            {
-                case CmdBluetooth: OpenBluetoothSettings(); break;
-                case CmdExit: Native.PostQuitMessage(0); break;
-                default: if (cmd > 0) Apply(cmd); break; // only if the hook could not be installed
-            }
-        }
-        finally
-        {
-            if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook);
-            _menuHook = null;
-            Native.DestroyMenu(menu);
-        }
+        _flyout.Hide();
+        _menu.Show(anchor, tb, Monitors.Bounds(tb));
     }
 
-    private static bool IsMenuWindow(IntPtr hwnd)
-    {
-        var sb = new System.Text.StringBuilder(16);
-        return hwnd != IntPtr.Zero && Native.GetClassNameW(hwnd, sb, sb.Capacity) > 0 && sb.ToString() == "#32768";
-    }
-
-    private static (IntPtr, int) ItemAtPoint(POINT pt)
-    {
-        IntPtr wnd = Native.WindowFromPoint(pt);
-        if (!IsMenuWindow(wnd)) return (IntPtr.Zero, -1);
-        IntPtr hmenu = Native.SendMessageW(wnd, Native.MN_GETHMENU, IntPtr.Zero, IntPtr.Zero);
-        for (int i = 0; i < Native.GetMenuItemCount(hmenu); i++)
-            if (Native.GetMenuItemRect(IntPtr.Zero, hmenu, (uint)i, out RECT r) &&
-                pt.X >= r.Left && pt.X < r.Right && pt.Y >= r.Top && pt.Y < r.Bottom)
-                return (wnd, Native.GetMenuItemID(hmenu, i));
-        return (IntPtr.Zero, -1);
-    }
-
-    // The keyboard-highlighted command item in whichever of this thread's menus is open.
-    private static (IntPtr, int) HighlightedItem()
-    {
-        (IntPtr, int) found = (IntPtr.Zero, -1);
-        Native.EnumThreadWindows(Native.GetCurrentThreadId(), (wnd, _) =>
-        {
-            if (!IsMenuWindow(wnd) || !Native.IsWindowVisible(wnd)) return true;
-            IntPtr hmenu = Native.SendMessageW(wnd, Native.MN_GETHMENU, IntPtr.Zero, IntPtr.Zero);
-            for (int i = 0; i < Native.GetMenuItemCount(hmenu); i++)
-                if ((Native.GetMenuState(hmenu, (uint)i, Native.MF_BYPOSITION) & Native.MF_HILITE) != 0 &&
-                    Native.GetSubMenu(hmenu, i) == IntPtr.Zero)
-                {
-                    found = (wnd, Native.GetMenuItemID(hmenu, i));
-                    return false;
-                }
-            return true;
-        }, IntPtr.Zero);
-        return found;
-    }
-
-    private static int DisplayNumber(string deviceName)
+    public static int DisplayNumber(string deviceName)
     {
         string digits = new(deviceName.Reverse().TakeWhile(char.IsDigit).Reverse().ToArray());
         return int.TryParse(digits, out int n) ? n : 0;
@@ -681,6 +630,9 @@ internal sealed class Controller : Win32Window, IDisposable
                 Native.KillTimer(Handle, (UIntPtr)id);
         foreach (var s in _strips.Values) s.Destroy();
         _strips.Clear();
+        _tray.Dispose();
+        _menu.DestroyHandle();
+        _flyout.DestroyHandle();
         _alert.DestroyHandle();
         _tooltip.DestroyHandle();
         DestroyHandle();
@@ -692,7 +644,7 @@ internal sealed class Controller : Win32Window, IDisposable
         private readonly Controller _owner;
         private readonly Taskbar _taskbar;
         private List<Cell> _cells = new();
-        private (int Version, DisplayStyle Style, StripLayout Layout, bool Light, int Height, int Hover, int Active) _rendered = (-1, default, default, false, 0, -1, -1);
+        private (int Version, DisplayStyle Style, StripLayout Layout, bool Light, int ThemeVersion, int Height, int Hover, int Active, bool GlassPlate, byte Alpha) _rendered = (-1, default, default, false, -1, 0, -1, -1, false, 255);
         private int _hover = -1, _flash = -1, _pressIndex = -1, _dragTarget = -1, _width, _x = int.MinValue, _lastTrayLeft = int.MinValue;
         private POINT _pressPt;
         private bool _tracking, _visible, _dragging;
@@ -733,6 +685,11 @@ internal sealed class Controller : Win32Window, IDisposable
             else { right = tb.Right - (int)(120 * tb.Height / 48f); left = tb.Left; }
 
             var devices = _owner.Visible;
+            if (devices.Count == 0 && _owner.Settings.TrayIcon)
+            {
+                Hide();
+                return;
+            }
             bool contentChanged = _rendered.Version != _owner.DevicesVersion ||
                 _rendered.Layout != _owner.Settings.Layout || _rendered.Style != _owner.Settings.Style;
             bool wasHovered = !_dragging && contentChanged && _hover >= 0;
@@ -740,12 +697,13 @@ internal sealed class Controller : Win32Window, IDisposable
             else if (contentChanged) _hover = -1;
 
             var key = (Version: _owner.DevicesVersion, Style: _owner.Settings.Style, Layout: _owner.Settings.Layout,
-                Light: _owner.Light, Height: tb.Height, Hover: _hover, Active: _flash);
+                Light: _owner.Light, ThemeVersion: _owner.ThemeVersion, Height: tb.Height, Hover: _hover, Active: _flash,
+                GlassPlate: _owner.Settings.StripGlassPlate, Alpha: _owner.Settings.EffectiveStripAlpha);
             Bitmap? fresh = null;
             List<Cell>? freshCells = null;
             if (key != _rendered)
             {
-                var result = StripRenderer.Render(devices, key.Style, key.Layout, tb.Height, key.Light, _hover, _flash);
+                var result = StripRenderer.Render(devices, key.Style, key.Layout, tb.Height, key.Light, _hover, _flash, key.GlassPlate);
                 fresh = result.Bitmap;
                 freshCells = result.Cells;
             }
@@ -771,7 +729,7 @@ internal sealed class Controller : Win32Window, IDisposable
                         Native.SetWindowPos(Handle, IntPtr.Zero, x, 0, _width, tb.Height, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
                         _x = x;
                     }
-                    SetImage(fresh);
+                    SetImage(fresh, key.Alpha);
                 }
             }
 
@@ -808,7 +766,7 @@ internal sealed class Controller : Win32Window, IDisposable
             _x = int.MinValue;
         }
 
-        private void SetImage(Bitmap bmp) => Layered.Apply(Handle, bmp, null);
+        private void SetImage(Bitmap bmp, byte alpha) => Layered.Apply(Handle, bmp, null, alpha);
 
         public void Destroy() => DestroyHandle();
 
@@ -839,12 +797,11 @@ internal sealed class Controller : Win32Window, IDisposable
             if (index == _hover) return;
             _hover = index;
             RefreshVisual();
-            if (!_visible || _hover < 0 || _hover >= _cells.Count) { _owner.HideTip(); return; }
+            if (!_visible || _hover < 0 || _hover >= _cells.Count || _owner.PopupVisible) { _owner.HideTip(); return; }
             var cell = _cells[_hover];
             Native.GetWindowRect(_taskbar.Handle, out RECT tb);
             Native.GetWindowRect(Handle, out RECT me);
-            string text = cell.Device is { } d ? _owner.Describe(d) : _owner.IdleText;
-            _owner.ShowTip(text, me.Left + cell.Bounds.X + cell.Bounds.Width / 2, tb);
+            _owner.ShowTip(cell.Device, me.Left + cell.Bounds.X + cell.Bounds.Width / 2, tb);
         }
 
         protected override IntPtr? WndProc(uint msg, IntPtr wParam, IntPtr lParam)
@@ -855,7 +812,7 @@ internal sealed class Controller : Win32Window, IDisposable
                     return Native.MA_NOACTIVATE;
                 case Native.WM_LBUTTONDOWN:
                     int down = HitTest(lParam);
-                    if (down >= 0 && down < _cells.Count && _cells[down].Device is not null)
+                    if (down >= 0 && down < _cells.Count && (_cells[down].Device is not null || _owner.Settings.Flyout != FlyoutMode.Off))
                     {
                         _pressIndex = down;
                         _dragTarget = down;
@@ -867,6 +824,7 @@ internal sealed class Controller : Win32Window, IDisposable
                 case Native.WM_LBUTTONDBLCLK:
                     if (_pressIndex >= 0) { _pressIndex = -1; _dragging = false; Native.ReleaseCapture(); }
                     if (_flash >= 0) { Native.KillTimer(Handle, (UIntPtr)TimerFlash); _flash = -1; RefreshVisual(); }
+                    _owner.HideFlyout();
                     OpenBluetoothSettings();
                     return IntPtr.Zero;
                 case Native.WM_LBUTTONUP:
@@ -878,7 +836,14 @@ internal sealed class Controller : Win32Window, IDisposable
                         _dragging = false;
                         Native.ReleaseCapture();
                         if (wasDragging) _owner.SaveOrder();
-                        else
+                        else if (_owner.Settings.Flyout != FlyoutMode.Off)
+                        {
+                            POINT? anchor = Native.GetWindowRect(Handle, out RECT me)
+                                ? new POINT { X = (me.Left + me.Right) / 2, Y = me.Top }
+                                : null;
+                            _owner.ToggleFlyout(anchor, _taskbar.Handle);
+                        }
+                        else if (clicked < _cells.Count && _cells[clicked].Device is not null)
                         {
                             _flash = clicked;
                             Native.SetTimer(Handle, (UIntPtr)TimerFlash, 180, IntPtr.Zero);
@@ -909,22 +874,25 @@ internal sealed class Controller : Win32Window, IDisposable
                     int mx = (short)(lParam.ToInt64() & 0xFFFF), my = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
                     if (_pressIndex >= 0)
                     {
-                        float s = Math.Max(1, _rendered.Height) / 48f;
-                        if (!_dragging && (Math.Abs(mx - _pressPt.X) >= 6 * s || Math.Abs(my - _pressPt.Y) >= 6 * s))
+                        if (_pressIndex < _cells.Count && _cells[_pressIndex].Device is not null)
                         {
-                            _dragging = true;
-                            _owner.HideTip();
-                        }
-                        if (_dragging)
-                        {
-                            int target = HitTest(mx, my);
-                            if (target >= 0 && target < _cells.Count && _cells[target].Device is not null &&
-                                target != _dragTarget && PastCellMidpoint(mx, my, _cells[target].Bounds, _dragTarget, target))
+                            float s = Math.Max(1, _rendered.Height) / 48f;
+                            if (!_dragging && (Math.Abs(mx - _pressPt.X) >= 6 * s || Math.Abs(my - _pressPt.Y) >= 6 * s))
                             {
-                                int from = _dragTarget;
-                                _dragTarget = target;
-                                _hover = target;
-                                _owner.ReorderVisible(from, target);
+                                _dragging = true;
+                                _owner.HideTip();
+                            }
+                            if (_dragging)
+                            {
+                                int target = HitTest(mx, my);
+                                if (target >= 0 && target < _cells.Count && _cells[target].Device is not null &&
+                                    target != _dragTarget && PastCellMidpoint(mx, my, _cells[target].Bounds, _dragTarget, target))
+                                {
+                                    int from = _dragTarget;
+                                    _dragTarget = target;
+                                    _hover = target;
+                                    _owner.ReorderVisible(from, target);
+                                }
                             }
                         }
                         return IntPtr.Zero;
@@ -936,7 +904,10 @@ internal sealed class Controller : Win32Window, IDisposable
                     if (_pressIndex < 0) SetHover(-1);
                     return IntPtr.Zero;
                 case Native.WM_RBUTTONUP:
-                    _owner.ShowMenu();
+                    POINT? rAnchor = Native.GetWindowRect(Handle, out RECT rme)
+                        ? new POINT { X = (rme.Left + rme.Right) / 2, Y = rme.Top }
+                        : null;
+                    _owner.ShowMenu(rAnchor, _taskbar.Handle);
                     return IntPtr.Zero;
             }
             return null;

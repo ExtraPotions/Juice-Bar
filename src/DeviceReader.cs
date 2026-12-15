@@ -7,7 +7,8 @@ namespace JuiceBar;
 // i.e. it is on a cable. Battery is then the last level Windows received over Bluetooth, unless
 // LiveUsb is set: a cabled Keychron mouse reports its level (and Charging) over USB.
 internal sealed record BtDevice(string Name, string Address, bool Connected, int? Battery, string? Category,
-    bool Plugged = false, bool LiveUsb = false, bool Charging = false, DeviceIcon Icon = DeviceIcon.Auto);
+    bool Plugged = false, bool LiveUsb = false, bool Charging = false, DeviceIcon Icon = DeviceIcon.Auto,
+    string? BatteryDetails = null);
 
 // Windows stores the battery level on the BTHLE\DEV_ node for LE devices and on the
 // Hands-Free AG child for classic headsets, so nodes are grouped by container ID.
@@ -32,7 +33,7 @@ internal static partial class DeviceReader
     public static List<BtDevice> Read()
     {
         var roots = new Dictionary<Guid, (string Name, string Address, bool Connected, string? Category)>();
-        var batteries = new Dictionary<Guid, int>();
+        var batteries = new Dictionary<Guid, List<int>>();
         var btUsbIds = new Dictionary<Guid, List<string>>();
         var usbPresent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var scratch = new byte[512];
@@ -89,7 +90,12 @@ internal static partial class DeviceReader
                 }
 
                 var battery = GetByte(set, ref data, BatteryKey, scratch);
-                if (battery is <= 100) batteries[container.Value] = battery.Value;
+                if (battery is <= 100)
+                {
+                    if (!batteries.TryGetValue(container.Value, out var list))
+                        batteries[container.Value] = list = new();
+                    list.Add(battery.Value);
+                }
             }
         }
         finally { Native.SetupDiDestroyDeviceInfoList(set); }
@@ -102,13 +108,13 @@ internal static partial class DeviceReader
                           c.StartsWith($"{KeychronUsb.KeychronVid:X4}:", StringComparison.OrdinalIgnoreCase))
                       ?? usbCandidates.FirstOrDefault(usbPresent.Contains)
                     : null;
+                var (level, details) = batteries.TryGetValue(kv.Key, out var bl) ? CombineBatteries(bl) : (null, null);
                 var d = new BtDevice(kv.Value.Name, kv.Value.Address, kv.Value.Connected,
-                    batteries.TryGetValue(kv.Key, out var b) ? b : null, kv.Value.Category,
-                    matchedUsb is not null);
+                    level, kv.Value.Category, matchedUsb is not null, BatteryDetails: details);
                 if (matchedUsb is not null &&
                     matchedUsb.StartsWith($"{KeychronUsb.KeychronVid:X4}:", StringComparison.OrdinalIgnoreCase) &&
                     KeychronUsb.TryRead(Convert.ToUInt16(matchedUsb[5..], 16)) is { } r)
-                    d = d with { Battery = r.Level, LiveUsb = true, Charging = r.Charging };
+                    d = d with { Battery = r.Level, LiveUsb = true, Charging = r.Charging, BatteryDetails = null };
                 return d;
             })
             .ToList();
@@ -179,6 +185,14 @@ internal static partial class DeviceReader
             .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(d => d.Address, StringComparer.Ordinal)
             .ToList();
+    }
+
+    internal static (int? Level, string? Details) CombineBatteries(IEnumerable<int> readings)
+    {
+        var distinct = readings.Where(v => v is >= 0 and <= 100).Distinct().OrderBy(v => v).ToList();
+        if (distinct.Count == 0) return (null, null);
+        if (distinct.Count == 1) return (distinct[0], null);
+        return (distinct[0], string.Join(" / ", distinct.Select(v => $"{v}%")));
     }
 
     public static int CategoryOrder(string? category, string name, DeviceIcon icon = DeviceIcon.Auto)

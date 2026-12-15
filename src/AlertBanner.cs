@@ -13,29 +13,52 @@ internal sealed class AlertBanner : Win32Window
     private const int WS_EX_TOPMOST = 0x8;
     private const int TimerDismiss = 1;
 
+    private readonly IntPtr _owner;
+    private Bitmap? _surface;
     private bool _visible;
     public bool IsVisible => _visible;
     public Action? OnDismissed { get; set; }
 
-    public AlertBanner(IntPtr owner) =>
-        Create("JuiceBarAlert", "JuiceBarAlert", WS_POPUP,
-            Native.WS_EX_LAYERED | WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE, owner);
-
-    public static bool UpdateAlertState(BtDevice d, bool alertsEnabled, bool hidden, ISet<string> alerted)
+    public AlertBanner(IntPtr owner)
     {
-        if (d.Plugged || d.Charging || (d.Battery is int b && b >= 25))
+        _owner = owner;
+        Create("JuiceBarAlert", "JuiceBarAlert", WS_POPUP,
+            WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE, owner);
+    }
+
+    public static bool UpdateAlertState(BtDevice d, int threshold, bool hidden, ISet<string> alerted)
+    {
+        if (threshold <= 0) return false;
+        int resetAt = Math.Min(100, threshold + 5);
+        if (d.Plugged || d.Charging || (d.Battery is int b && b >= resetAt))
         {
             alerted.Remove(d.Address);
             return false;
         }
-        return alertsEnabled && !hidden && d.Connected && d.Battery is <= 20 && alerted.Add(d.Address);
+        return !hidden && d.Connected && d.Battery is int lvl && lvl <= threshold && alerted.Add(d.Address);
     }
 
-    public static Bitmap Render(BtDevice device, float scale, bool light)
+    public static bool UpdateFullChargeState(BtDevice d, bool enabled, bool hidden, ISet<string> seenCharging, ISet<string> alerted)
+    {
+        if (!d.Plugged && !d.Charging)
+        {
+            seenCharging.Remove(d.Address);
+            alerted.Remove(d.Address);
+            return false;
+        }
+        if (d.Battery is int low && low < 95)
+            alerted.Remove(d.Address);
+        if (d.Charging || d.Battery is < 100)
+            seenCharging.Add(d.Address);
+        if (!enabled || hidden || d.Battery is not 100) return false;
+        return seenCharging.Contains(d.Address) && alerted.Add(d.Address);
+    }
+
+    public static Bitmap Render(BtDevice device, float scale, bool light, bool fullCharge = false, bool transparent = false)
     {
         string glyph = StripRenderer.Glyph(device);
         string name = device.Name;
-        string pct = $"{device.Battery ?? 0}%";
+        string pct = fullCharge ? "100%" : $"{device.Battery ?? 0}%";
 
         using var glyphFont = new Font(StripRenderer.GlyphFamilyName, 16 * scale, GraphicsUnit.Pixel);
         using var textFont = new Font(StripRenderer.TextFamilyName, 13 * scale, GraphicsUnit.Pixel);
@@ -61,7 +84,7 @@ internal sealed class AlertBanner : Win32Window
             pctSize = pg.MeasureString(pct, textFont, PointF.Empty, left);
         }
 
-        float padX = 12 * scale, padY = 8 * scale, gap = 8 * scale, glyphBox = 16 * scale, radius = 6 * scale;
+        float padX = 12 * scale, padY = 8 * scale, gap = 8 * scale, glyphBox = 16 * scale;
         int w = (int)MathF.Ceiling(padX * 2 + glyphBox + gap + nameSize.Width + gap + pctSize.Width);
         int h = (int)MathF.Ceiling(MathF.Max(18 * scale, MathF.Max(nameSize.Height, pctSize.Height)) + padY * 2);
 
@@ -71,14 +94,11 @@ internal sealed class AlertBanner : Win32Window
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-        Color bg = light ? Color.FromArgb(249, 249, 249) : Color.FromArgb(44, 44, 44);
-        Color border = light ? Color.FromArgb(28, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255);
+        Color bg = DwmBackdrop.SurfaceBase(light);
         Color fg = light ? Color.FromArgb(26, 26, 26) : Color.White;
-        Color level = StripRenderer.LevelColor(device.Battery ?? 0, light);
+        Color level = StripRenderer.LevelColor(fullCharge ? 100 : (device.Battery ?? 0), light);
 
-        using var path = StripRenderer.RoundRect(new RectangleF(0.5f, 0.5f, w - 1, h - 1), radius);
-        using (var bgBrush = new SolidBrush(bg)) g.FillPath(bgBrush, path);
-        using (var borderPen = new Pen(border, 1)) g.DrawPath(borderPen, path);
+        g.Clear(transparent ? Color.FromArgb(0, 0, 0, 0) : bg);
 
         float cy = h / 2f;
         float gx = padX;
@@ -93,24 +113,24 @@ internal sealed class AlertBanner : Win32Window
         return bmp;
     }
 
-    public void Show(BtDevice device, int rightEdgeX, int edgeY, bool above, float scale, bool light, RECT bounds)
+    public void Show(BtDevice device, int rightEdgeX, int edgeY, bool above, float scale, bool light, RECT bounds,
+        bool fullCharge = false, BackdropStyle backdrop = BackdropStyle.Acrylic)
     {
-        using var bmp = Render(device, scale, light);
+        bool transparent = DwmBackdrop.Apply(Handle, backdrop, light, smallCorner: false, nonActivating: true);
+        var bmp = Render(device, scale, light, fullCharge, transparent);
+        _surface?.Dispose();
+        _surface = bmp;
+
         int margin = (int)(8 * scale);
         int maxX = Math.Max(bounds.Left + margin, bounds.Right - bmp.Width - margin);
         int maxY = Math.Max(bounds.Top + margin, bounds.Bottom - bmp.Height - margin);
-        var pos = new POINT
-        {
-            X = Math.Clamp(rightEdgeX - bmp.Width, bounds.Left + margin, maxX),
-            Y = Math.Clamp(above ? edgeY - bmp.Height : edgeY, bounds.Top + margin, maxY),
-        };
-        Layered.Apply(Handle, bmp, pos);
-        if (!_visible)
-        {
-            Native.SetWindowPos(Handle, new IntPtr(-1) /* HWND_TOPMOST */, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-            _visible = true;
-        }
+        int x = Math.Clamp(rightEdgeX - bmp.Width, bounds.Left + margin, maxX);
+        int y = Math.Clamp(above ? edgeY - bmp.Height : edgeY, bounds.Top + margin, maxY);
+
+        Native.SetWindowPos(Handle, new IntPtr(-1) /* HWND_TOPMOST */, x, y, bmp.Width, bmp.Height,
+            Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+        _visible = true;
+        Native.InvalidateRect(Handle, IntPtr.Zero, false);
         Native.SetTimer(Handle, (UIntPtr)TimerDismiss, 8000, IntPtr.Zero);
     }
 
@@ -121,12 +141,22 @@ internal sealed class AlertBanner : Win32Window
         Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_HIDEWINDOW);
         _visible = false;
+        _surface?.Dispose();
+        _surface = null;
     }
 
     protected override IntPtr? WndProc(uint msg, IntPtr wParam, IntPtr lParam)
     {
         switch (msg)
         {
+            case Native.WM_ERASEBKGND:
+                return (IntPtr)1;
+            case Native.WM_PAINT:
+                DwmBackdrop.Paint(Handle, _surface);
+                return IntPtr.Zero;
+            case Native.WM_CLOSE:
+                Native.PostMessageW(_owner, (int)Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                return IntPtr.Zero;
             case Native.WM_MOUSEACTIVATE:
                 return Native.MA_NOACTIVATE;
             case Native.WM_LBUTTONUP:
@@ -135,6 +165,10 @@ internal sealed class AlertBanner : Win32Window
                 Hide();
                 OnDismissed?.Invoke();
                 return IntPtr.Zero;
+            case Native.WM_DESTROY:
+                _surface?.Dispose();
+                _surface = null;
+                break;
         }
         return null;
     }

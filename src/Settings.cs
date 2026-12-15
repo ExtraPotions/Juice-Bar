@@ -10,10 +10,17 @@ internal enum StripLayout { SideBySide, Stacked }
 
 internal enum DeviceIcon { Auto, Mouse, Keyboard, Headphones, Headset, Earbuds, Controller, Speaker, Pen, Bluetooth }
 
+internal enum FlyoutMode { Compact, Settings, Off }
+
+internal enum BackdropStyle { Acrylic, Mica, Solid }
+
 internal sealed class Settings
 {
     public const string AllMonitors = "all";
     public const string PrimaryMonitor = "primary";
+    public const string TrayOnlyMonitor = "tray";
+    public static readonly int[] LowBatteryThresholds = { 10, 15, 20, 25, 30 };
+    public static readonly int[] StripOpacities = { 100, 85, 70, 55 };
 
     public DisplayStyle Style { get; set; } = DisplayStyle.Percentage;
 
@@ -26,6 +33,32 @@ internal sealed class Settings
     public string Monitor { get; set; } = PrimaryMonitor;
 
     public bool LowBatteryAlerts { get; set; } = true;
+
+    public int LowBatteryThreshold { get; set; } = 20;
+
+    public bool FullChargeAlerts { get; set; }
+
+    public bool TrayIcon { get; set; }
+
+    public FlyoutMode Flyout { get; set; } = FlyoutMode.Compact;
+
+    public BackdropStyle Backdrop { get; set; } = BackdropStyle.Acrylic;
+
+    public int StripOpacity { get; set; } = 100;
+
+    public bool StripGlassPlate { get; set; }
+
+    [JsonIgnore]
+    public int EffectiveLowBatteryThreshold =>
+        !LowBatteryAlerts ? 0 : LowBatteryThreshold is >= 5 and <= 50 ? LowBatteryThreshold : 20;
+
+    [JsonIgnore]
+    public int EffectiveStripOpacity =>
+        StripOpacity is >= 40 and <= 100 ? StripOpacity : 100;
+
+    [JsonIgnore]
+    public byte EffectiveStripAlpha =>
+        (byte)Math.Clamp((int)Math.Round(EffectiveStripOpacity * 255.0 / 100.0), 102, 255);
 
     public List<string> Order { get; set; } = new();
 

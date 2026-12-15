@@ -44,23 +44,21 @@ internal static class StripRenderer
         HeadphonesGlyph = "\uE7F6", HeadsetGlyph = "\uE95B", EarbudsGlyph = "\uF4C0",
         SpeakerGlyph = "\uE7F5", PenGlyph = "\uEDC6";
 
-    public static string Glyph(BtDevice d)
+    public static string Glyph(DeviceIcon icon) => icon switch
     {
-        if (d.Icon != DeviceIcon.Auto)
-            return d.Icon switch
-            {
-                DeviceIcon.Mouse => MouseGlyph,
-                DeviceIcon.Keyboard => KeyboardGlyph,
-                DeviceIcon.Headphones => HeadphonesGlyph,
-                DeviceIcon.Headset => HeadsetGlyph,
-                DeviceIcon.Earbuds => EarbudsGlyph,
-                DeviceIcon.Controller => ControllerGlyph,
-                DeviceIcon.Speaker => SpeakerGlyph,
-                DeviceIcon.Pen => PenGlyph,
-                _ => BluetoothGlyph,
-            };
-        return Glyph(d.Category, d.Name);
-    }
+        DeviceIcon.Mouse => MouseGlyph,
+        DeviceIcon.Keyboard => KeyboardGlyph,
+        DeviceIcon.Headphones => HeadphonesGlyph,
+        DeviceIcon.Headset => HeadsetGlyph,
+        DeviceIcon.Earbuds => EarbudsGlyph,
+        DeviceIcon.Controller => ControllerGlyph,
+        DeviceIcon.Speaker => SpeakerGlyph,
+        DeviceIcon.Pen => PenGlyph,
+        _ => BluetoothGlyph,
+    };
+
+    public static string Glyph(BtDevice d) =>
+        d.Icon != DeviceIcon.Auto ? Glyph(d.Icon) : Glyph(d.Category, d.Name);
 
     public static string Glyph(string? category, string? name = null)
     {
@@ -140,17 +138,8 @@ internal static class StripRenderer
         }
 
         // Small solid bolt marking a device that is plugged in or charging; height h, width about 0.62h.
-        public void DrawPlug(float x, float top, float h, bool charging = false)
-        {
-            float w = h * 0.62f;
-            PointF P(float px, float py) => new(x + px * w, top + py * h);
-            Color color = charging ? LevelColor(100, Light) : Color.FromArgb(Light ? 150 : 170, Fg);
-            using var brush = new SolidBrush(color);
-            G.FillPolygon(brush, new[]
-            {
-                P(0.62f, 0f), P(0.02f, 0.58f), P(0.44f, 0.58f), P(0.30f, 1f), P(0.98f, 0.38f), P(0.56f, 0.38f), P(0.78f, 0f),
-            });
-        }
+        public void DrawPlug(float x, float top, float h, bool charging = false) =>
+            DrawBolt(G, x, top, h, charging, Light, Fg);
 
         public void Dispose()
         {
@@ -160,10 +149,22 @@ internal static class StripRenderer
         }
     }
 
+    internal static void DrawBolt(Graphics g, float x, float top, float h, bool charging, bool light, Color fg)
+    {
+        float w = h * 0.62f;
+        PointF P(float px, float py) => new(x + px * w, top + py * h);
+        Color color = charging ? LevelColor(100, light) : Color.FromArgb(light ? 150 : 170, fg);
+        using var brush = new SolidBrush(color);
+        g.FillPolygon(brush, new[]
+        {
+            P(0.62f, 0f), P(0.02f, 0.58f), P(0.44f, 0.58f), P(0.30f, 1f), P(0.98f, 0.38f), P(0.56f, 0.38f), P(0.78f, 0f),
+        });
+    }
+
     // Pixels are premultiplied ARGB for UpdateLayeredWindow. Side-by-side tiles are sized like taskbar
     // buttons; the stacked layout puts two devices in each column.
     public static (Bitmap Bitmap, List<Cell> Cells) Render(IReadOnlyList<BtDevice> devices, DisplayStyle style,
-        StripLayout layout, int height, bool light, int hover, int active = -1)
+        StripLayout layout, int height, bool light, int hover, int active = -1, bool glassPlate = false)
     {
         float s = height / 48f;
         using var probe = new Bitmap(1, 1);
@@ -187,6 +188,18 @@ internal static class StripRenderer
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        if (glassPlate && devices.Count > 0)
+        {
+            float insetY = 2 * s;
+            var plate = new RectangleF(0.5f, insetY, width - 1f, height - insetY * 2);
+            using var path = RoundRect(plate, 5 * s);
+            Color baseCol = DwmBackdrop.SurfaceBase(light);
+            int plateAlpha = DwmBackdrop.TransparencyEnabled() ? (light ? 180 : 164) : 255;
+            using var fill = new SolidBrush(Color.FromArgb(plateAlpha, baseCol));
+            using var border = new Pen(light ? Color.FromArgb(32, 0, 0, 0) : Color.FromArgb(44, 255, 255, 255), 1);
+            g.FillPath(fill, path);
+            g.DrawPath(border, path);
+        }
         using var ctx = NewCtx(g, s, light, fg);
 
         for (int i = 0; i < cells.Count; i++)
@@ -195,13 +208,19 @@ internal static class StripRenderer
             if (i == active || i == hover)
             {
                 Color tint = i == active
-                    ? (light ? Color.FromArgb(34, 0, 0, 0) : Color.FromArgb(42, 255, 255, 255))
-                    : (light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255));
+                    ? (light ? Color.FromArgb(145, 255, 255, 255) : Color.FromArgb(44, 255, 255, 255))
+                    : (light ? Color.FromArgb(175, 255, 255, 255) : Color.FromArgb(28, 255, 255, 255));
+                Color border = i == active
+                    ? (light ? Color.FromArgb(44, 0, 0, 0) : Color.FromArgb(56, 255, 255, 255))
+                    : (light ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(44, 255, 255, 255));
                 using var bgBrush = new SolidBrush(tint);
+                using var borderPen = new Pen(border, 1);
                 var r = cell.Bounds;
-                float inset = layout == StripLayout.Stacked && cell.Device is not null ? 1 * s : 4 * s;
-                using var path = RoundRect(new RectangleF(r.X + 2 * s, r.Y + inset, r.Width - 4 * s, r.Height - inset * 2), 4 * s);
+                float inset = layout == StripLayout.Stacked && cell.Device is not null ? 1f * s : 4 * s;
+                var rect = new RectangleF(r.X + 2 * s, r.Y + inset, r.Width - 4 * s, r.Height - inset * 2);
+                using var path = RoundRect(rect, 4 * s);
                 g.FillPath(bgBrush, path);
+                g.DrawPath(borderPen, path);
             }
 
             if (cell.Device is null)
@@ -334,8 +353,8 @@ internal static class StripRenderer
 
     private static List<Cell> StackedCells(Ctx c, IReadOnlyList<BtDevice> devices, int[] badges, DisplayStyle style, int height)
     {
-        float s = c.S, pad = 6 * s, rowH = 20 * s;
-        float[] centers = { height * 0.29f, height * 0.71f };
+        float s = c.S, pad = 7 * s, rowH = 19 * s;
+        float[] centers = { height * 0.305f, height * 0.695f };
         var cells = new List<Cell>();
         float x = 0;
         for (int i = 0; i < devices.Count; i += 2)
@@ -355,7 +374,7 @@ internal static class StripRenderer
 
     private static void DrawStacked(Ctx c, Cell cell, int badge, DisplayStyle style)
     {
-        float s = c.S, cy = cell.Bounds.Y + cell.Bounds.Height / 2f, x = cell.Bounds.X + 6 * s;
+        float s = c.S, cy = cell.Bounds.Y + cell.Bounds.Height / 2f, x = cell.Bounds.X + 7 * s;
         var dev = cell.Device!;
         int pct = dev.Battery ?? 0;
         Color level = ValueColor(c, dev);

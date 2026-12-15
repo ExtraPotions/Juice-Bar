@@ -7,25 +7,19 @@ Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each
 <img src="assets/taskbar.png" width="360" alt="Juice Bar on the Windows 11 taskbar, hovering the mouse">
 
 - **Hover** a device to see its name, level, and estimated time left or to full once steady change is observed.
-- **Click** a device to refresh now, **double-click** to open Bluetooth settings, or **drag** to reorder.
-- **Right-click** for the menu. It stays open while you change settings.
+- **Click** the taskbar strip to open the flyout (or refresh when flyout is off), **double-click** to open Bluetooth settings, or **drag** to reorder.
+- **Right-click** for the tabbed Fluent settings panel (**Devices**, **Display**, **Alerts**). Changes apply immediately and follow the Windows dark/light theme.
 
-  <img src="assets/menu.png" width="222" alt="Right-click menu">
-
-  - **Devices:** turn each device on or off.
-  - **Icons:** override any device's icon (earbuds are detected automatically).
-  - **Style:** Ring, Number, Percentage or Bar.
-  - **Layout:** Side by side, or Stacked (two smaller rows per column).
-  - **Show on:** all monitors or a specific display.
-  - **Low battery alerts:** show a banner once when a discharging device reaches 20% or below.
-  - **Start with Windows:** on or off.
+  - **Devices:** toggle each paired device on or off, click its icon to override it inline (earbuds are detected automatically), or reset custom drag order.
+  - **Display:** Style (`Ring`, `123`, `%`, `Bar`), Layout (`Side by side`, `Stacked`), Show on (`All`, a specific display, or `Tray`), Backdrop (`Acrylic`, `Mica`, `Solid`), strip opacity (`100%`–`55%`), strip glass plate, and system tray icon (off by default; hides the idle taskbar icon when on).
+  - **Alerts:** Low battery alert threshold (`Off`, `10%`–`30%`, default `20%`), click flyout mode (`Compact`, `Settings`, `Off`), full charge alerts, and start with Windows.
 - Devices are grouped by type (mouse, keyboard, audio, controller) unless reordered, and devices sharing an icon get a small number badge (1, 2, …).
 - A device plugged in by USB shows a bolt (green while actively charging, muted when plugged in).
   - Cabled Keychron mice report their live level and charging state over USB.
   - Other devices show their last Bluetooth level, dimmed.
 - Additional read-only battery sources: Fractal Scape USB dongle, XInput wireless controllers, Sony DualSense / DualShock 4, and Logitech HID++ 2.0 receivers and USB devices.
 - Pauses polling and layout work while the PC is locked or displays are off.
-- With nothing connected, a dim Bluetooth icon remains so the menu is always reachable.
+- With nothing connected, a dim Bluetooth icon remains on the taskbar so the menu is always reachable (hidden when the system tray icon is enabled).
 
 Juice Bar reads the battery values Windows already collects (Bluetooth LE battery service and hands-free headsets), so no vendor software is needed. Devices that don't report battery to Windows won't appear.
 
