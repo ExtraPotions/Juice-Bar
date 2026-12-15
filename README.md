@@ -31,7 +31,7 @@ Juice Bar reads the battery values Windows already collects (Bluetooth LE batter
 
 ## Styles
 
-<img src="assets/styles.png" width="420" alt="Every style and layout, dark and light taskbar">
+<img src="assets/styles.gif" width="680" alt="Every style (Ring, 123, %, Bar) and layout (Side by side and Stacked), dark and light taskbar">
 
 ## Requirements
 
