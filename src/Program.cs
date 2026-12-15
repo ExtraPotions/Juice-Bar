@@ -39,7 +39,8 @@ internal static class Program
         foreach (var t in TaskbarLocator.Enumerate())
             Console.WriteLine($"taskbar {t.DeviceName}{(t.IsPrimary ? " (main)" : "")}  anchor {TaskbarLocator.Locate(t.Handle)}");
         var s = Settings.Load();
-        Console.WriteLine($"style: {s.Style}  layout: {s.Layout}  show on: {s.Monitor}  start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
+        string lowAlert = s.EffectiveLowBatteryThreshold > 0 ? $"{s.EffectiveLowBatteryThreshold}%" : "off";
+        Console.WriteLine($"style: {s.Style}  layout: {s.Layout}  show on: {s.Monitor}  backdrop: {s.Backdrop}  opacity: {s.EffectiveStripOpacity}%  glass plate: {(s.StripGlassPlate ? "on" : "off")}  flyout: {s.Flyout}  low alert: {lowAlert}  full alert: {(s.FullChargeAlerts ? "on" : "off")}  tray icon: {(s.TrayIcon ? "on" : "off")}  start with windows: {(Controller.StartupEnabled() ? "on" : "off")}");
         return 0;
     }
 

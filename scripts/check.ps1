@@ -378,10 +378,12 @@ if (-not $SkipGit) {
         if (-not (Test-Path -LiteralPath (Join-Path $Root ".git"))) {
             return @("Not a git repository: $Root")
         }
-        $userName = (& git -C $Root config user.name 2>$null | Out-String).Trim()
-        $userEmail = (& git -C $Root config user.email 2>$null | Out-String).Trim()
-        if ($userName -ne $ExpectedAuthor) { $errs += "git user.name is '$userName' (expected '$ExpectedAuthor')" }
-        if ($userEmail -ne $ExpectedEmail) { $errs += "git user.email is '$userEmail' (expected '$ExpectedEmail')" }
+        if ($env:GITHUB_ACTIONS -ne "true") {
+            $userName = (& git -C $Root config user.name 2>$null | Out-String).Trim()
+            $userEmail = (& git -C $Root config user.email 2>$null | Out-String).Trim()
+            if ($userName -ne $ExpectedAuthor) { $errs += "git user.name is '$userName' (expected '$ExpectedAuthor')" }
+            if ($userEmail -ne $ExpectedEmail) { $errs += "git user.email is '$userEmail' (expected '$ExpectedEmail')" }
+        }
 
         $localHooksPath = (& git -C $Root config --local --get core.hooksPath 2>$null | Out-String).Trim()
         if ($localHooksPath) {
@@ -401,7 +403,7 @@ if (-not $SkipGit) {
     }
 }
 
-# 10. Clean Release build check
+# 10. Clean Release build and unit tests
 if (-not $NoBuild) {
     Run-Check "build" {
         $csprojPath = Join-Path $Root "JuiceBar.csproj"
@@ -413,6 +415,17 @@ if (-not $NoBuild) {
             return @("dotnet build failed:`n" + (($out | Out-String).Trim()))
         }
         return @()
+    }
+
+    $testProj = Join-Path $Root "tests\JuiceBar.Tests\JuiceBar.Tests.csproj"
+    if (Test-Path -LiteralPath $testProj) {
+        Run-Check "unit-tests" {
+            $out = & dotnet run --project $testProj -c Release -nologo 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                return @("unit tests failed:`n" + (($out | Out-String).Trim()))
+            }
+            return @()
+        }
     }
 }
 

@@ -7,7 +7,7 @@ namespace JuiceBar;
 internal static unsafe class Layered
 {
     // Pushes a premultiplied ARGB bitmap to a layered window. A null position keeps the window where it is.
-    public static void Apply(IntPtr hwnd, Bitmap bmp, POINT? position)
+    public static void Apply(IntPtr hwnd, Bitmap bmp, POINT? position, byte alpha = 255)
     {
         var header = new BITMAPINFOHEADER
         {
@@ -47,7 +47,7 @@ internal static unsafe class Layered
 
             var size = new SIZE { Cx = bmp.Width, Cy = bmp.Height };
             var src = new POINT();
-            var blend = new BLENDFUNCTION { SourceConstantAlpha = 255, AlphaFormat = 1 /* AC_SRC_ALPHA */ };
+            var blend = new BLENDFUNCTION { SourceConstantAlpha = alpha, AlphaFormat = 1 /* AC_SRC_ALPHA */ };
             if (position is POINT p)
             {
                 dst = Marshal.AllocHGlobal(Marshal.SizeOf<POINT>());
