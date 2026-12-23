@@ -8,11 +8,12 @@ Battery levels for your Bluetooth devices, right on the Windows 11 taskbar. Each
 
 - **Hover** a device to see its name, level, and estimated time left or to full once steady change is observed.
 - **Click** the taskbar strip to open the flyout (or refresh when flyout is off), **double-click** to open Bluetooth settings, or **drag** to reorder.
-- **Right-click** for the tabbed Fluent settings panel (**Devices**, **Display**, **Alerts**). Changes apply immediately and follow the Windows dark/light theme.
+- **Right-click** for the tabbed Fluent settings panel (**Devices**, **Display**, **Alerts**, **About**). Changes apply immediately and follow the Windows dark/light theme.
 
   - **Devices:** toggle each paired device on or off, click its icon to override it inline (earbuds are detected automatically), or reset custom drag order.
   - **Display:** Style (`Ring`, `123`, `%`, `Bar`), Layout (`Side by side`, `Stacked`), Show on (`All`, a specific display, or `Tray`), Backdrop (`Acrylic`, `Mica`, `Solid`), strip opacity (`100%`–`55%`), strip glass plate, and system tray icon (off by default; hides the idle taskbar icon when on).
   - **Alerts:** Low battery alert threshold (`Off`, `10%`–`30%`, default `20%`), click flyout mode (`Compact`, `Settings`, `Off`), full charge alerts, and start with Windows.
+  - **About:** the installed version and **Check for updates**. When a newer release is found, **Update** downloads it from this repository's releases, checks its SHA256 against the release's `JuiceBar.exe.sha256`, swaps the exe in place, and restarts. **Release notes** opens the release page.
 - Devices are grouped by type (mouse, keyboard, audio, controller) unless reordered, and devices sharing an icon get a small number badge (1, 2, …).
 - A device plugged in by USB shows a bolt (green while actively charging, muted when plugged in).
   - Cabled Keychron mice report their live level and charging state over USB.
@@ -37,7 +38,7 @@ Juice Bar reads the battery values Windows already collects (Bluetooth LE batter
 
 - Windows 11 x64
 
-Juice Bar is a single native exe of about 3.5 MB; nothing else needs to be installed.
+Juice Bar is a single native exe of about 4 MB; nothing else needs to be installed.
 
 ## Install
 
@@ -75,6 +76,8 @@ gh attestation verify JuiceBar.exe --repo ExtraPotions/Juice-Bar
 ## Privacy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+Juice Bar works fully offline. It connects to GitHub only when you click **Check for updates** or **Update** on the About tab; it never checks automatically.
 
 ## License
 

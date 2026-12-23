@@ -260,6 +260,171 @@ Test("Rendering: StripRenderer glass plate and AlertBanner transparent backdrop"
     AssertEqual(0, tipRich.GetPixel(0, 0).A, "transparent tooltip corner alpha");
 });
 
+// ---- Updater (offline: no network) ----
+
+const string GoodRelease = """
+{ "tag_name": "v1.11.2", "draft": false, "prerelease": false, "assets": [
+  { "name": "JuiceBar.exe", "browser_download_url": "https://github.com/ExtraPotions/Juice-Bar/releases/download/v1.11.2/JuiceBar.exe" },
+  { "name": "JuiceBar.exe.sha256", "browser_download_url": "https://github.com/ExtraPotions/Juice-Bar/releases/download/v1.11.2/JuiceBar.exe.sha256" } ] }
+""";
+
+Test("Updater: parses version tags", () =>
+{
+    AssertEqual(new Version(1, 11, 0), Updater.ParseVersion("v1.11.0"));
+    AssertEqual(new Version(1, 11, 0), Updater.ParseVersion("1.11"));
+    AssertEqual(null, Updater.ParseVersion("v1.11.0-beta"));
+    AssertEqual(null, Updater.ParseVersion("latest"));
+    AssertEqual(null, Updater.ParseVersion("v1.2.3.4"));
+});
+
+Test("Updater: newer compares numerically", () =>
+{
+    Assert(Updater.IsNewer(new Version(1, 11, 0), new Version(1, 10, 1)), "1.11.0 > 1.10.1");
+    Assert(Updater.IsNewer(new Version(1, 10, 10), new Version(1, 10, 9)), "1.10.10 > 1.10.9");
+    Assert(!Updater.IsNewer(new Version(1, 10, 1), new Version(1, 10, 1)), "equal is not newer");
+    Assert(!Updater.IsNewer(new Version(1, 9, 9), new Version(1, 10, 0)), "older is not newer");
+    AssertEqual(3, Updater.Current.ToString().Split('.').Length, "Current has three parts");
+});
+
+Test("Updater: parses latest release JSON", () =>
+{
+    var r = Updater.ParseRelease(GoodRelease);
+    Assert(r is not null, "expected release");
+    AssertEqual(new Version(1, 11, 2), r!.Value.Version);
+    Assert(r.Value.ExeUrl.EndsWith("/v1.11.2/JuiceBar.exe", StringComparison.Ordinal), "exe url");
+    Assert(r.Value.ShaUrl.EndsWith("/v1.11.2/JuiceBar.exe.sha256", StringComparison.Ordinal), "sha url");
+});
+
+Test("Updater: rejects untrusted or incomplete releases", () =>
+{
+    AssertEqual(null, Updater.ParseRelease(GoodRelease.Replace("\"prerelease\": false", "\"prerelease\": true")), "prerelease");
+    AssertEqual(null, Updater.ParseRelease(GoodRelease.Replace("\"draft\": false", "\"draft\": true")), "draft");
+    Assert(Updater.ParseRelease(GoodRelease)!.Value.Installable, "good release installable");
+    Assert(!Updater.ParseRelease(GoodRelease.Replace("https://github.com/ExtraPotions/Juice-Bar/releases/download/v1.11.2/JuiceBar.exe\"", "https://evil.example/JuiceBar.exe\""))!.Value.Installable, "foreign exe host");
+    Assert(!Updater.ParseRelease(GoodRelease.Replace("download/v1.11.2/JuiceBar.exe.sha256", "download/v1.0.0/JuiceBar.exe.sha256"))!.Value.Installable, "checksum from another tag");
+    var noSha = Updater.ParseRelease(GoodRelease.Replace("\"JuiceBar.exe.sha256\"", "\"other.txt\""));
+    Assert(noSha is { Installable: false } && noSha.Value.Version == new Version(1, 11, 2), "missing checksum keeps version, not installable");
+    AssertEqual(null, Updater.ParseRelease("not json"), "invalid json");
+    AssertEqual(null, Updater.ParseRelease("[]"), "array root");
+    Assert(!Updater.IsTrustedUrl("https://github.com/ExtraPotions/Juice-Bar/releases/download/v1.11.2/../x/JuiceBar.exe", "v1.11.2"), "dot segments");
+    Assert(!Updater.IsTrustedUrl("http://github.com/ExtraPotions/Juice-Bar/releases/download/v1.11.2/JuiceBar.exe", "v1.11.2"), "plain http");
+});
+
+Test("Updater: parses checksum files", () =>
+{
+    string hex = new string('a', 64);
+    AssertEqual(hex, Updater.ParseSha256(hex));
+    AssertEqual(hex, Updater.ParseSha256(hex.ToUpperInvariant() + "  JuiceBar.exe\n"));
+    AssertEqual(null, Updater.ParseSha256("abc  JuiceBar.exe"));
+    AssertEqual(null, Updater.ParseSha256(new string('g', 64)));
+    AssertEqual(null, Updater.ParseSha256(""));
+});
+
+Test("Updater: hash verification", () =>
+{
+    byte[] data = System.Text.Encoding.ASCII.GetBytes("abc");
+    const string abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    Assert(Updater.HashMatches(data, abc), "sha256('abc') should match");
+    Assert(!Updater.HashMatches(System.Text.Encoding.ASCII.GetBytes("abd"), abc), "tampered data must not match");
+});
+
+Test("Updater: swap replaces exe and keeps old copy", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), "juicebar-swap-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string cur = Path.Combine(dir, "JuiceBar.exe"), staged = Path.Combine(dir, "JuiceBar.new.exe"), old = Updater.OldPath(cur);
+        File.WriteAllText(cur, "old");
+        File.WriteAllText(staged, "new");
+        File.WriteAllText(old, "stale");
+        Updater.Swap(cur, staged, old);
+        AssertEqual("new", File.ReadAllText(cur), "current");
+        AssertEqual("old", File.ReadAllText(old), "old copy");
+        Assert(!File.Exists(staged), "staged moved");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+Test("Updater: swap rolls back when staged file is missing", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), "juicebar-swap-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string cur = Path.Combine(dir, "JuiceBar.exe"), old = Updater.OldPath(cur);
+        File.WriteAllText(cur, "old");
+        bool threw = false;
+        try { Updater.Swap(cur, Path.Combine(dir, "missing.exe"), old); }
+        catch (FileNotFoundException) { threw = true; }
+        Assert(threw, "expected failure");
+        AssertEqual("old", File.ReadAllText(cur), "original restored");
+        Assert(!File.Exists(old), "no old copy left");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+Test("Updater: apply installs only a verified download", () =>
+{
+    string dir = Path.Combine(Path.GetTempPath(), "juicebar-apply-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    try
+    {
+        string cur = Path.Combine(dir, "JuiceBar.exe");
+        var release = Updater.ParseRelease(GoodRelease)!.Value;
+        byte[] newExe = System.Text.Encoding.ASCII.GetBytes("new build");
+        string goodSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(newExe)).ToLowerInvariant();
+        Func<string, int, bool, byte[]> Fetch(string sha, byte[] exe) => (url, max, json) =>
+            url.EndsWith(".sha256", StringComparison.Ordinal) ? System.Text.Encoding.ASCII.GetBytes($"{sha}  JuiceBar.exe\n") : exe;
+
+        // Tampered download: exe untouched, nothing staged, no old copy.
+        File.WriteAllText(cur, "old build");
+        bool threw = false;
+        try { Updater.Apply(cur, release, Fetch(goodSha, System.Text.Encoding.ASCII.GetBytes("tampered"))); }
+        catch (InvalidDataException) { threw = true; }
+        Assert(threw, "mismatch should throw");
+        AssertEqual("old build", File.ReadAllText(cur), "exe after mismatch");
+        Assert(!File.Exists(Path.Combine(dir, "JuiceBar.new.exe")), "nothing staged after mismatch");
+        Assert(!File.Exists(Updater.OldPath(cur)), "no old copy after mismatch");
+
+        // Bad checksum file: same guarantees.
+        threw = false;
+        try { Updater.Apply(cur, release, Fetch("nothex", newExe)); }
+        catch (InvalidDataException) { threw = true; }
+        Assert(threw, "bad checksum file should throw");
+        AssertEqual("old build", File.ReadAllText(cur), "exe after bad checksum file");
+
+        // Good download: swapped in, old copy kept for cleanup.
+        Updater.Apply(cur, release, Fetch(goodSha, newExe));
+        AssertEqual("new build", File.ReadAllText(cur), "exe after update");
+        AssertEqual("old build", File.ReadAllText(Updater.OldPath(cur)), "old copy");
+        Assert(!File.Exists(Path.Combine(dir, "JuiceBar.new.exe")), "nothing staged after update");
+    }
+    finally { Directory.Delete(dir, true); }
+});
+
+// Opt-in live check against GitHub (JUICEBAR_LIVE_TESTS=1); normal runs stay offline.
+if (Environment.GetEnvironmentVariable("JUICEBAR_LIVE_TESTS") == "1")
+{
+    Test("Updater (live): GitHub latest release responds", () =>
+    {
+        string json = System.Text.Encoding.UTF8.GetString(
+            Updater.Http.Get("https://api.github.com/repos/ExtraPotions/Juice-Bar/releases/latest", 1 << 20, json: true));
+        Assert(json.Contains("\"tag_name\"", StringComparison.Ordinal), "tag_name missing");
+        var live = Updater.ParseRelease(json);
+        Assert(live is not null, "real release JSON should parse");
+        Assert(live!.Value.ExeUrl is not null, "real JuiceBar.exe URL should pass the trusted-URL check");
+        Console.WriteLine($"       latest: {Updater.ParseVersion(System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("tag_name").GetString()!)}, parsed release: {(Updater.ParseRelease(json) is { } r ? $"{r.Tag} installable={r.Installable}" : "none")}");
+    });
+
+    Test("Updater (live): downloads v1.10.1 exe through redirects and hashes it", () =>
+    {
+        byte[] exe = Updater.Http.Get("https://github.com/ExtraPotions/Juice-Bar/releases/download/v1.10.1/JuiceBar.exe", 64 << 20, json: false);
+        AssertEqual(3_639_296, exe.Length, "size");
+        Assert(Updater.HashMatches(exe, "35415d442c783096054a234ad70984140b3c3bec4e25d467fc6824dbd8d18dac"), "v1.10.1 SHA256");
+    });
+}
+
 Console.WriteLine();
 Console.WriteLine($"Unit tests complete: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
