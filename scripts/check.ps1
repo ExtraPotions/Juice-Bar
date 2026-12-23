@@ -227,6 +227,37 @@ Run-Check "manifest-and-privacy" {
             if ($code -match '\b(System\.Net\.(Http|Sockets|WebClient)|HttpClient|WebClient|TcpClient|UdpClient|WebRequest|SocketsHttpHandler)\b') {
                 $errs += "$($f.Name) references forbidden network API (violates offline privacy guarantee)"
             }
+            # Native networking is allowed only in the manual, user-triggered updater.
+            if ($f.Name -ne "Updater.cs" -and $code -match '(?i)\b(winhttp|wininet|urlmon|ws2_32|InternetOpen\w*|URLDownloadToFile\w*|WSAStartup)\b') {
+                $errs += "$($f.Name) uses native network API outside Updater.cs (violates offline privacy guarantee)"
+            }
+            # Only the About tab may start an update check (never timers, startup or polling).
+            if ($f.Name -notin @("Updater.cs", "SettingsMenu.cs") -and $code -match '\bUpdater\b(?!\.(CleanUp|Repo|Format|CurrentText|Current)\b)') {
+                $errs += "$($f.Name) starts an update check outside the About tab (updates are manual only)"
+            }
+        }
+        $upd = Join-Path $srcDir "Updater.cs"
+        if (Test-Path -LiteralPath $upd) {
+            $code = Strip-CsComments (Get-Content -LiteralPath $upd -Raw)
+            if ($code -match '\b(SetTimer|System\.Threading\.Timer|PeriodicTimer)\b') {
+                $errs += "Updater.cs must not schedule checks (updates are manual only)"
+            }
+            if ($code -notmatch 'const string Repo = "ExtraPotions/Juice-Bar";') {
+                $errs += "Updater.cs must target the ExtraPotions/Juice-Bar repository"
+            }
+            # Raw text: comment stripping would cut URLs at "//".
+            foreach ($m in [regex]::Matches((Get-Content -LiteralPath $upd -Raw), '(?i)\b(https?|wss?|ftp)://[^"\s{]*')) {
+                if ($m.Value -notmatch '^https://(api\.github\.com/repos/|github\.com/)$|^https://(api\.github\.com/repos/|github\.com/)ExtraPotions/Juice-Bar') {
+                    $errs += "Updater.cs contacts a non-allowlisted URL: $($m.Value)"
+                }
+            }
+        }
+        $menu = Join-Path $srcDir "SettingsMenu.cs"
+        if (Test-Path -LiteralPath $menu) {
+            $code = Strip-CsComments (Get-Content -LiteralPath $menu -Raw)
+            if ($code -match '\b(SetTimer|System\.Threading\.Timer|PeriodicTimer)\b') {
+                $errs += "SettingsMenu.cs must not use timers (update checks are manual only)"
+            }
         }
     }
     return $errs

@@ -38,8 +38,15 @@ jobs:
         with:
           subject-path: publish/JuiceBar.exe
 
+      # Checksum file the in-app updater verifies before installing (publish it with the exe).
+      - run: |
+          $hash = (Get-FileHash publish/JuiceBar.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("publish/JuiceBar.exe.sha256", "$hash  JuiceBar.exe`n")
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: JuiceBar
-          path: publish/JuiceBar.exe
+          path: |
+            publish/JuiceBar.exe
+            publish/JuiceBar.exe.sha256
           if-no-files-found: error

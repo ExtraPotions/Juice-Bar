@@ -22,7 +22,14 @@ internal static class Program
         }
 
         using var mutex = new Mutex(true, @"Local\ExtraPotions.JuiceBar", out bool first);
+        // After an update the previous instance is still exiting: wait for it.
+        if (!first && args.Length > 0 && args[0] == "--updated")
+        {
+            try { first = mutex.WaitOne(TimeSpan.FromSeconds(15)); }
+            catch (AbandonedMutexException) { first = true; }
+        }
         if (!first) return 0;
+        Updater.CleanUp();
         MigrateFromLegacyName();
 
         // Failures in window messages are logged by Win32Window and the app keeps running.

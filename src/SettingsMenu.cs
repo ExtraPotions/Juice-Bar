@@ -6,20 +6,21 @@ using System.Runtime.InteropServices;
 
 namespace JuiceBar;
 
-// Tabbed Windows 11 Fluent settings panel (Devices / Display / Alerts) replacing the classic
+// Tabbed Windows 11 Fluent settings panel (Devices / Display / Alerts / About) replacing the classic
 // Win32 popup menu. Uses native DWM Acrylic/Mica/Solid backdrops, rounded rectangles, and toggle switches.
 internal sealed class SettingsMenu : Win32Window
 {
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_TOPMOST = 0x8;
 
-    private enum Tab { Devices, Display, Alerts }
+    private enum Tab { Devices, Display, Alerts, About }
 
     private enum HitKind
     {
         Tab, DeviceIconBtn, DeviceIconPick, DeviceToggle, ResetOrder,
         Style, Layout, Monitor, Backdrop, Opacity,
         GlassPlate, TrayIcon, LowAlert, FlyoutMode, FullCharge, Startup,
+        UpdateCheck, UpdateInstall, ReleaseNotes,
         Bluetooth, Exit,
     }
 
@@ -27,6 +28,7 @@ internal sealed class SettingsMenu : Win32Window
 
     private readonly Controller _owner;
     private readonly List<HitItem> _hits = new();
+    private readonly Updater _updater = new();
     private Bitmap? _surface;
     private Tab _tab = Tab.Devices;
     private string? _iconEditAddr;
@@ -43,7 +45,19 @@ internal sealed class SettingsMenu : Win32Window
     {
         _owner = owner;
         Create("JuiceBarMenu", "JuiceBarMenu", WS_POPUP, WS_EX_TOPMOST | Native.WS_EX_TOOLWINDOW, owner.Handle);
+        _updater.Changed = Refresh;
     }
+
+    private string? UpdateStatus => _updater.State switch
+    {
+        Updater.Stage.UpToDate => "Up to date",
+        Updater.Stage.Available when _updater.Latest is { } r => $"Version {Updater.Format(r.Version)} available",
+        Updater.Stage.Offline => "Couldn't reach GitHub",
+        Updater.Stage.CheckFailed => "Couldn't check for updates",
+        Updater.Stage.Failed => "Update failed",
+        Updater.Stage.Unwritable => "Can't write to the app folder",
+        _ => null,
+    };
 
     public void Show(POINT? anchor, RECT taskbar, RECT screen)
     {
@@ -169,6 +183,12 @@ internal sealed class SettingsMenu : Win32Window
                 y += 2 * (labelH + (int)MathF.Round(4 * s) + segH) + fieldGap;
                 y += (int)MathF.Round(8 * s) + 2 * switchH + rowGap;
                 break;
+
+            case Tab.About:
+                y += switchH + rowGap;
+                if (UpdateStatus is not null) y += switchH + rowGap;
+                y += btnH;
+                break;
         }
 
         y += divGap + 1 + divGap + btnH + pad;
@@ -238,12 +258,12 @@ internal sealed class SettingsMenu : Win32Window
         int tabPad = (int)MathF.Round(3 * s);
         int tabGap = (int)MathF.Round(3 * s);
         int tabInnerW = innerW - tabPad * 2;
-        int tabW = (tabInnerW - tabGap * 2) / 3;
-        var tabDefs = new[] { ("Devices", Tab.Devices), ("Display", Tab.Display), ("Alerts", Tab.Alerts) };
-        for (int i = 0; i < 3; i++)
+        var tabDefs = new[] { ("Devices", Tab.Devices), ("Display", Tab.Display), ("Alerts", Tab.Alerts), ("About", Tab.About) };
+        int tabW = (tabInnerW - tabGap * (tabDefs.Length - 1)) / tabDefs.Length;
+        for (int i = 0; i < tabDefs.Length; i++)
         {
             int tx = pad + tabPad + i * (tabW + tabGap);
-            int tw = i == 2 ? pad + innerW - tabPad - tx : tabW;
+            int tw = i == tabDefs.Length - 1 ? pad + innerW - tabPad - tx : tabW;
             var tr = new Rectangle(tx, curY + tabPad, tw, tabBarH - tabPad * 2);
             int idx = AddHit(tr, HitKind.Tab, (int)tabDefs[i].Item2);
             bool active = _tab == tabDefs[i].Item2;
@@ -295,6 +315,22 @@ internal sealed class SettingsMenu : Win32Window
             g.DrawString(label, smallFont, fgBrush, new RectangleF(r.X + 4 * s, r.Y, r.Width - 46 * s, r.Height), leftFmt);
             DrawSwitch(r, on);
             curY += switchH + rowGap;
+        }
+
+        void DrawButton(Rectangle r, string text, HitKind? kind, bool primary = false)
+        {
+            int idx = kind is HitKind k ? AddHit(r, k) : -1;
+            bool hover = idx >= 0 && idx == _hover;
+            using var p = StripRenderer.RoundRect(r, 4 * s);
+            Color fill = primary ? (hover ? Color.FromArgb(220, accent) : accent) : (hover ? btnHoverBg : btnBg);
+            using (var b = new SolidBrush(fill)) g.FillPath(b, p);
+            if (!primary)
+            {
+                using var pen = new Pen(btnBorder, 1);
+                g.DrawPath(pen, p);
+            }
+            using var tb = new SolidBrush(primary ? accentFg : (kind is null ? muted : fg));
+            g.DrawString(text, smallFont, tb, r, centerFmt);
         }
 
         void DrawLabeledSeg(string label, (string Text, int Arg, string? Str, bool Sel)[] items, HitKind kind, bool addAfterGap = true)
@@ -484,7 +520,7 @@ internal sealed class SettingsMenu : Win32Window
             DrawSwitchRow("System tray icon", settings.TrayIcon, HitKind.TrayIcon);
             curY -= rowGap;
         }
-        else // Tab.Alerts
+        else if (_tab == Tab.Alerts)
         {
             int low = settings.EffectiveLowBatteryThreshold;
             DrawLabeledSeg("Low battery alert", new (string, int, string?, bool)[]
@@ -508,6 +544,42 @@ internal sealed class SettingsMenu : Win32Window
             DrawSwitchRow("Full charge alerts", settings.FullChargeAlerts, HitKind.FullCharge);
             DrawSwitchRow("Start with Windows", Controller.StartupEnabled(), HitKind.Startup);
             curY -= rowGap;
+        }
+        else // Tab.About
+        {
+            var vr = new Rectangle(pad, curY, innerW, switchH);
+            g.DrawString("Version", smallFont, fgBrush, new RectangleF(vr.X + 4 * s, vr.Y, vr.Width / 2f, vr.Height), leftFmt);
+            g.DrawString(Updater.CurrentText, smallFont, mutedBrush, new RectangleF(vr.X, vr.Y, vr.Width - 4 * s, vr.Height), rightFmt);
+            curY += switchH + rowGap;
+
+            if (UpdateStatus is string status)
+            {
+                bool good = _updater.State is Updater.Stage.UpToDate or Updater.Stage.Available;
+                using var sb = new SolidBrush(good ? fg : muted);
+                g.DrawString(status, smallFont, sb, new RectangleF(pad + 4 * s, curY, innerW - 8 * s, switchH), leftFmt);
+                curY += switchH + rowGap;
+            }
+
+            var br = new Rectangle(pad, curY, innerW, btnH);
+            switch (_updater.State)
+            {
+                case Updater.Stage.Checking:
+                    DrawButton(br, "Checking\u2026", null);
+                    break;
+                case Updater.Stage.Downloading:
+                    DrawButton(br, "Updating\u2026", null);
+                    break;
+                case Updater.Stage.Available when _updater.Latest is { } r:
+                    int gap2 = (int)MathF.Round(6 * s);
+                    int half = (innerW - gap2) / 2;
+                    DrawButton(new Rectangle(pad, curY, half, btnH), "Release notes", HitKind.ReleaseNotes);
+                    DrawButton(new Rectangle(pad + half + gap2, curY, innerW - half - gap2, btnH), $"Update to {Updater.Format(r.Version)}", HitKind.UpdateInstall, primary: true);
+                    break;
+                default:
+                    DrawButton(br, "Check for updates", HitKind.UpdateCheck);
+                    break;
+            }
+            curY += btnH;
         }
 
         // Footer divider & buttons
@@ -605,6 +677,16 @@ internal sealed class SettingsMenu : Win32Window
             case HitKind.Startup:
                 Controller.SetStartup(!Controller.StartupEnabled());
                 Refresh();
+                break;
+            case HitKind.UpdateCheck:
+                _updater.Check();
+                break;
+            case HitKind.UpdateInstall:
+                _updater.Install();
+                break;
+            case HitKind.ReleaseNotes when _updater.Latest is { } rel:
+                Hide();
+                Controller.OpenUrl($"https://github.com/{Updater.Repo}/releases/tag/{Uri.EscapeDataString(rel.Tag)}");
                 break;
             case HitKind.Bluetooth:
                 Hide();

@@ -454,9 +454,11 @@ internal sealed class Controller : Win32Window, IDisposable
 
     public void HideTip() => _tooltip.Hide();
 
-    public static void OpenBluetoothSettings()
+    public static void OpenBluetoothSettings() => OpenUrl("ms-settings:bluetooth");
+
+    public static void OpenUrl(string url)
     {
-        try { Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception) { }
     }
 

@@ -107,6 +107,37 @@ try {
     $bad2 = Invoke-Check $r @("-Only", "manifest-and-privacy")
     Assert-Case "manifest-and-privacy (fail: HttpClient)" $true $bad2.Code $bad2.Output "network API"
 
+    # 4b. manual-only updater rules
+    $r = New-FixtureRepo "updater-rules"
+    $good = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (pass)" $false $good.Code $good.Output
+    $prog = Join-Path $r "src\Program.cs"
+    $progText = [IO.File]::ReadAllText($prog)
+    Add-Content -LiteralPath $prog -Value "`nclass BadNative { [System.Runtime.InteropServices.DllImport(`"winhttp.dll`")] static extern System.IntPtr WinHttpOpen(); }"
+    $bad = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (fail: winhttp outside Updater.cs)" $true $bad.Code $bad.Output "native network API outside Updater"
+    [IO.File]::WriteAllText($prog, $progText)
+    $ctl = Join-Path $r "src\Controller.cs"
+    $ctlText = [IO.File]::ReadAllText($ctl)
+    Add-Content -LiteralPath $ctl -Value "`nclass BadAuto { void Go() { new Updater().Check(); } }"
+    $bad = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (fail: check started outside About tab)" $true $bad.Code $bad.Output "outside the About tab"
+    [IO.File]::WriteAllText($ctl, $ctlText)
+    $upd = Join-Path $r "src\Updater.cs"
+    $updText = [IO.File]::ReadAllText($upd)
+    Add-Content -LiteralPath $upd -Value "`nclass BadTimer { System.Threading.Timer t = null!; }"
+    $bad = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (fail: scheduled check)" $true $bad.Code $bad.Output "must not schedule"
+    [IO.File]::WriteAllText($upd, $updText)
+    Add-Content -LiteralPath $upd -Value "`nclass BadHost { const string U = `"https://example.com/x`"; }"
+    $bad = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (fail: non-allowlisted URL)" $true $bad.Code $bad.Output "non-allowlisted URL"
+    [IO.File]::WriteAllText($upd, $updText)
+    $mnu = Join-Path $r "src\SettingsMenu.cs"
+    Add-Content -LiteralPath $mnu -Value "`nclass BadMenuTimer { System.Threading.Timer t = null!; }"
+    $bad = Invoke-Check $r @("-Only", "manifest-and-privacy")
+    Assert-Case "updater-rules (fail: timer in settings menu)" $true $bad.Code $bad.Output "must not use timers"
+
     # 5. ui-rules
     $r = New-FixtureRepo "ui-rules"
     $good = Invoke-Check $r @("-Only", "ui-rules")
