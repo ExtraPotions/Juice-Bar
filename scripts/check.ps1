@@ -399,6 +399,20 @@ Run-Check "threading-safety" {
             $errs += "Controller.cs never invokes ScanAnchors()"
         }
     }
+
+    # Power and session notifications can arrive during registration, and their handler
+    # (UpdateIdleState) uses _anchorTimer, so the timer must exist first (v1.9.1 startup NRE).
+    $timerIdx = $code.IndexOf("_anchorTimer = new")
+    if ($timerIdx -lt 0) {
+        $errs += "Controller.cs never creates _anchorTimer"
+    } else {
+        foreach ($reg in @("WTSRegisterSessionNotification", "RegisterPowerSettingNotification")) {
+            $regIdx = $code.IndexOf("Native.$reg" + "(")
+            if ($regIdx -ge 0 -and $regIdx -lt $timerIdx) {
+                $errs += "Controller.cs calls $reg before creating _anchorTimer"
+            }
+        }
+    }
     return $errs
 }
 
