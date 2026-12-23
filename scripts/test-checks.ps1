@@ -197,6 +197,16 @@ try {
     $bad = Invoke-Check $r @("-Only", "threading-safety")
     Assert-Case "threading-safety (fail: sync DeviceReader.Read)" $true $bad.Code $bad.Output "Task\.Run"
 
+    $r = New-FixtureRepo "threading-order"
+    $ct = Join-Path $r "src\Controller.cs"
+    $src = Get-Content -LiteralPath $ct -Raw
+    $timerLine = [regex]::Match($src, '(?m)^[ \t]*_anchorTimer = new[^\r\n]*\r?\n').Value
+    $powerLine = [regex]::Match($src, '(?m)^[ \t]*_powerNotify = Native\.RegisterPowerSettingNotification[^\r\n]*\r?\n').Value
+    $swapped = $src.Replace($timerLine, "").Replace($powerLine, $powerLine + $timerLine)
+    [System.IO.File]::WriteAllText($ct, $swapped)
+    $bad = Invoke-Check $r @("-Only", "threading-safety")
+    Assert-Case "threading-safety (fail: timer created after registrations)" $true $bad.Code $bad.Output "before creating _anchorTimer"
+
     # 8b. git-identity-and-head (including forbidding repo-local core.hooksPath)
     $r = New-FixtureRepo "git-head"
     $good = Invoke-Check $r @("-Only", "git-identity-and-head")
