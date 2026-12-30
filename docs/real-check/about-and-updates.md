@@ -15,8 +15,8 @@ Not tried yet: written from the code. Only the owner can try this for now, becau
 5. With the network off, click **Check for updates**. It shows `Couldn't reach GitHub`, and the strip keeps showing levels.
 6. Click **Release notes**. The browser opens that version's release page.
 
-**Stand-ins:** the unit tests `Updater: …` run on made-up releases and files. `JUICEBAR_LIVE_TESTS=1` adds two tests against the real GitHub API. Neither has been compared with the real button yet.
+**Stand-ins:** the unit tests `Updater: …` run on made-up redirects and files. `JUICEBAR_LIVE_TESTS=1` adds two tests against the real release page. Neither has been compared with the real button yet.
 
 **Traps:**
 
-- GitHub allows 60 anonymous API requests an hour per IP address, shared by every device on the connection. When they are used up, step 2 shows `Couldn't check for updates`. `https://api.github.com/rate_limit` shows what is left.
+- Up to 1.11.2 the check used GitHub's API, which allows 60 anonymous requests an hour per IP address, shared by every device on the connection. When they were used up, step 2 showed `Couldn't check for updates`. From 1.11.3 the check reads the release page's redirect, which has no such limit.

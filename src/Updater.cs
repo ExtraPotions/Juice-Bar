@@ -2,13 +2,14 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 
 namespace JuiceBar;
 
 // Manual updater. Contacts GitHub only when the user clicks a button on the About tab: no
 // automatic, scheduled or background checks. This is the only file allowed to use the network
 // (enforced by scripts/check.ps1). Uses WinHTTP directly to keep the Native AOT exe small.
+// The newest version comes from the release page's redirect, not GitHub's API, which allows only
+// 60 anonymous requests an hour per IP address.
 internal sealed class Updater
 {
     public enum Stage { Idle, Checking, UpToDate, Available, Offline, CheckFailed, Downloading, Failed, Unwritable }
@@ -16,14 +17,16 @@ internal sealed class Updater
     public const string Repo = "ExtraPotions/Juice-Bar";
     public const string ExeAsset = "JuiceBar.exe";
     public const string ShaAsset = "JuiceBar.exe.sha256";
+    public const string LatestUrl = "https://github.com/" + Repo + "/releases/latest";
+    private const string TagPrefix = "https://github.com/" + Repo + "/releases/tag/";
     private const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
-    private const int MaxJsonBytes = 1 << 20;
     private const int MaxShaBytes = 4 << 10;
     private const int MaxExeBytes = 64 << 20;
 
-    public readonly record struct Release(Version Version, string Tag, string? ExeUrl, string? ShaUrl)
+    public readonly record struct Release(Version Version, string Tag)
     {
-        public bool Installable => ExeUrl is not null && ShaUrl is not null;
+        public string ExeUrl => DownloadPrefix + Tag + "/" + ExeAsset;
+        public string ShaUrl => DownloadPrefix + Tag + "/" + ShaAsset;
     }
 
     public Stage State { get; private set; }
@@ -51,13 +54,13 @@ internal sealed class Updater
         Set(Stage.Checking);
         try
         {
-            string json = await Task.Run(() => Encoding.UTF8.GetString(
-                Http.Get($"https://api.github.com/repos/{Repo}/releases/latest", MaxJsonBytes, json: true)));
-            var release = ParseRelease(json);
-            if (release is null) { Set(Stage.CheckFailed); return; }
-            Latest = release;
-            if (!IsNewer(release.Value.Version, Current)) Set(Stage.UpToDate);
-            else Set(release.Value.Installable ? Stage.Available : Stage.CheckFailed);
+            var release = ReleaseFromLocation(await Task.Run(() => Http.RedirectTarget(LatestUrl)));
+            if (release is not Release r) { Set(Stage.CheckFailed); return; }
+            Latest = r;
+            if (!IsNewer(r.Version, Current)) { Set(Stage.UpToDate); return; }
+            // Offer only a complete release: its checksum file must be there.
+            string sha = await Task.Run(() => Encoding.ASCII.GetString(Http.Get(r.ShaUrl, MaxShaBytes)));
+            Set(ParseSha256(sha) is null ? Stage.CheckFailed : Stage.Available);
         }
         catch (Exception e)
         {
@@ -69,7 +72,7 @@ internal sealed class Updater
     // Downloads, verifies and swaps in the new exe, then restarts. On success the app exits.
     public async void Install()
     {
-        if (Busy || Latest is not Release { Installable: true } release) return;
+        if (Busy || State != Stage.Available || Latest is not Release release) return;
         string? exe = Environment.ProcessPath;
         if (exe is null) { Set(Stage.Failed); return; }
         string dir = Path.GetDirectoryName(exe)!;
@@ -108,16 +111,15 @@ internal sealed class Updater
     }
 
     // Fetches the checksum and exe, verifies, stages beside `exe` and swaps it in. On any failure
-    // the current exe is left untouched and nothing is left staged. `fetch(url, maxBytes, json)`.
-    public static void Apply(string exe, Release release, Func<string, int, bool, byte[]> fetch)
+    // the current exe is left untouched and nothing is left staged. `fetch(url, maxBytes)`.
+    public static void Apply(string exe, Release release, Func<string, int, byte[]> fetch)
     {
-        if (!release.Installable) throw new InvalidDataException("release has no installable files");
         string staged = Path.Combine(Path.GetDirectoryName(exe)!, "JuiceBar.new.exe");
         try
         {
-            string shaText = Encoding.ASCII.GetString(fetch(release.ShaUrl!, MaxShaBytes, false));
+            string shaText = Encoding.ASCII.GetString(fetch(release.ShaUrl, MaxShaBytes));
             string expected = ParseSha256(shaText) ?? throw new InvalidDataException("bad checksum file");
-            byte[] body = fetch(release.ExeUrl!, MaxExeBytes, false);
+            byte[] body = fetch(release.ExeUrl, MaxExeBytes);
             if (!HashMatches(body, expected)) throw new InvalidDataException("checksum mismatch");
             File.WriteAllBytes(staged, body);
             Swap(exe, staged, OldPath(exe));
@@ -160,42 +162,16 @@ internal sealed class Updater
         }
     }
 
-    public static Release? ParseRelease(string json)
+    // GitHub answers /releases/latest (never a draft or prerelease) with a redirect to
+    // /releases/tag/<tag>. Anything else, or a tag that isn't a plain version, is no release.
+    public static Release? ReleaseFromLocation(string? location)
     {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return null;
-            if (Bool(root, "draft") || Bool(root, "prerelease")) return null;
-            if (!root.TryGetProperty("tag_name", out var tagEl) || tagEl.ValueKind != JsonValueKind.String) return null;
-            string tag = tagEl.GetString()!;
-            if (ParseVersion(tag) is not Version version) return null;
-            if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;
-
-            string? exeUrl = null, shaUrl = null;
-            foreach (var a in assets.EnumerateArray())
-            {
-                if (a.ValueKind != JsonValueKind.Object) continue;
-                if (!a.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String) continue;
-                if (!a.TryGetProperty("browser_download_url", out var u) || u.ValueKind != JsonValueKind.String) continue;
-                string url = u.GetString()!;
-                if (!IsTrustedUrl(url, tag)) continue;
-                if (n.GetString() == ExeAsset) exeUrl = url;
-                else if (n.GetString() == ShaAsset) shaUrl = url;
-            }
-            return new Release(version, tag, exeUrl, shaUrl);
-        }
-        catch (JsonException) { return null; }
+        if (location is null || !Uri.TryCreate(new Uri(LatestUrl), location, out var uri)) return null;
+        string url = uri.AbsoluteUri;
+        if (!url.StartsWith(TagPrefix, StringComparison.Ordinal)) return null;
+        string tag = url[TagPrefix.Length..];
+        return ParseVersion(tag) is Version version ? new Release(version, tag) : null;
     }
-
-    private static bool Bool(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
-
-    public static bool IsTrustedUrl(string url, string tag) =>
-        url.StartsWith(DownloadPrefix + Uri.EscapeDataString(tag) + "/", StringComparison.Ordinal)
-        && !url.Contains("..", StringComparison.Ordinal)
-        && !url.Contains('?') && !url.Contains('#');
 
     public static Version? ParseVersion(string tag)
     {
@@ -243,8 +219,7 @@ internal sealed class Updater
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    // Minimal HTTPS GET over WinHTTP. Follows HTTPS redirects (GitHub serves release files from
-    // its download host); never downgrades to HTTP.
+    // Minimal HTTPS client over WinHTTP; never downgrades to HTTP.
     internal static class Http
     {
         public sealed class NetworkException(string message) : Exception(message);
@@ -252,8 +227,11 @@ internal sealed class Updater
         private const uint WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4;
         private const uint WINHTTP_FLAG_SECURE = 0x00800000;
         private const uint WINHTTP_QUERY_STATUS_CODE = 19;
+        private const uint WINHTTP_QUERY_LOCATION = 33;
         private const uint WINHTTP_QUERY_FLAG_NUMBER = 0x20000000;
         private const uint WINHTTP_OPTION_SECURE_PROTOCOLS = 84;
+        private const uint WINHTTP_OPTION_DISABLE_FEATURE = 63;
+        private const uint WINHTTP_DISABLE_REDIRECTS = 0x00000002;
         private const uint WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 = 0x00000800;
         private const uint WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 = 0x00002000;
 
@@ -269,6 +247,8 @@ internal sealed class Updater
         private static extern bool WinHttpReceiveResponse(IntPtr request, IntPtr reserved);
         [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool WinHttpQueryHeaders(IntPtr request, uint infoLevel, string? name, out uint buffer, ref uint bufferLength, IntPtr index);
+        [DllImport("winhttp.dll", EntryPoint = "WinHttpQueryHeaders", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool WinHttpQueryHeadersText(IntPtr request, uint infoLevel, string? name, IntPtr buffer, ref uint bufferLength, IntPtr index);
         [DllImport("winhttp.dll", SetLastError = true)]
         private static extern bool WinHttpQueryDataAvailable(IntPtr request, out uint available);
         [DllImport("winhttp.dll", SetLastError = true)]
@@ -280,11 +260,22 @@ internal sealed class Updater
         [DllImport("winhttp.dll")]
         private static extern bool WinHttpCloseHandle(IntPtr handle);
 
-        public static byte[] Get(string url, int maxBytes, bool json)
+        // GET that follows HTTPS redirects (GitHub serves release files from its download host).
+        public static byte[] Get(string url, int maxBytes) => Send(url, redirectOnly: false, maxBytes, out _);
+
+        // HEAD that reports where the server redirects (its Location header) instead of following it.
+        public static string RedirectTarget(string url)
+        {
+            Send(url, redirectOnly: true, 0, out string? location);
+            return location ?? throw new InvalidDataException("redirect without a location");
+        }
+
+        private static byte[] Send(string url, bool redirectOnly, int maxBytes, out string? location)
         {
             var uri = new Uri(url, UriKind.Absolute);
             if (uri.Scheme != Uri.UriSchemeHttps) throw new InvalidDataException("https only");
 
+            location = null;
             IntPtr session = IntPtr.Zero, connect = IntPtr.Zero, request = IntPtr.Zero;
             try
             {
@@ -296,18 +287,27 @@ internal sealed class Updater
 
                 connect = WinHttpConnect(session, uri.Host, (ushort)uri.Port, 0);
                 if (connect == IntPtr.Zero) throw Fail("connect");
-                request = WinHttpOpenRequest(connect, "GET", uri.PathAndQuery, null, null, IntPtr.Zero, WINHTTP_FLAG_SECURE);
+                request = WinHttpOpenRequest(connect, redirectOnly ? "HEAD" : "GET", uri.PathAndQuery, null, null, IntPtr.Zero, WINHTTP_FLAG_SECURE);
                 if (request == IntPtr.Zero) throw Fail("request");
+                if (redirectOnly)
+                {
+                    uint off = WINHTTP_DISABLE_REDIRECTS;
+                    if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, ref off, sizeof(uint))) throw Fail("option");
+                }
 
-                string headers = json
-                    ? "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
-                    : "Accept: application/octet-stream\r\n";
-                if (!WinHttpSendRequest(request, headers, uint.MaxValue, IntPtr.Zero, 0, 0, UIntPtr.Zero)) throw Fail("send");
+                string? headers = redirectOnly ? null : "Accept: application/octet-stream\r\n";
+                if (!WinHttpSendRequest(request, headers, headers is null ? 0 : uint.MaxValue, IntPtr.Zero, 0, 0, UIntPtr.Zero)) throw Fail("send");
                 if (!WinHttpReceiveResponse(request, IntPtr.Zero)) throw Fail("receive");
 
                 uint status = 0, len = sizeof(uint);
                 if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null, out status, ref len, IntPtr.Zero))
                     throw Fail("status");
+                if (redirectOnly)
+                {
+                    if (status is < 300 or > 399) throw new InvalidDataException($"HTTP {status}");
+                    location = HeaderText(request, WINHTTP_QUERY_LOCATION);
+                    return [];
+                }
                 if (status != 200) throw new InvalidDataException($"HTTP {status}");
 
                 using var ms = new MemoryStream();
@@ -334,6 +334,19 @@ internal sealed class Updater
                 if (connect != IntPtr.Zero) WinHttpCloseHandle(connect);
                 if (session != IntPtr.Zero) WinHttpCloseHandle(session);
             }
+        }
+
+        private static string? HeaderText(IntPtr request, uint info)
+        {
+            uint len = 0;
+            WinHttpQueryHeadersText(request, info, null, IntPtr.Zero, ref len, IntPtr.Zero); // asks for the size
+            if (len is 0 or > 8192) return null;
+            IntPtr buf = Marshal.AllocHGlobal((int)len);
+            try
+            {
+                return WinHttpQueryHeadersText(request, info, null, buf, ref len, IntPtr.Zero) ? Marshal.PtrToStringUni(buf, (int)len / 2) : null;
+            }
+            finally { Marshal.FreeHGlobal(buf); }
         }
 
         private static NetworkException Fail(string step) =>
