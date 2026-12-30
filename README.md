@@ -77,7 +77,16 @@ gh attestation verify JuiceBar.exe --repo ExtraPotions/Juice-Bar
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-Juice Bar works fully offline. It connects to GitHub only when you click **Check for updates** or **Update** on the About tab; it never checks automatically.
+Juice Bar works fully offline. It connects to GitHub only when you click **Check for updates** or **Update** on the About tab; it never checks automatically. GitHub then sees your IP address and which version of Juice Bar you run. Juice Bar never sends device names, addresses or battery levels anywhere.
+
+### Data on your PC and uninstalling
+
+Juice Bar keeps its files in `%APPDATA%\JuiceBar`:
+
+- `settings.json`: your settings, plus the Bluetooth address or serial number of each device you turn off, reorder or give its own icon.
+- `juicebar.log`: error messages, which can include file paths with your Windows user name. It starts over once it passes 256 KB.
+
+To uninstall, turn off **Start with Windows** on the Alerts tab (or run `JuiceBar.exe --startup off`), click **Exit**, then delete `JuiceBar.exe` and the `%APPDATA%\JuiceBar` folder.
 
 ## License
 
