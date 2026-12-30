@@ -19,5 +19,5 @@ Things to try in the real app and on the real project page before calling a visi
 
 | Feature | Last tried | Build | Where | Result |
 | --- | --- | --- | --- | --- |
-| [About and updates](about-and-updates.md) | not tried yet | | | |
-| [Project page](project-page.md) | not tried yet | | | |
+| [About and updates](about-and-updates.md) | not tried yet | | | only the owner can try it for now |
+| [Project page](project-page.md) | 2026-12-29 | 1.11.2 (`e2798d0`) | github.com, desktop browser, signed in | works: steps 1–5 seen; the signed-out view was not opened |

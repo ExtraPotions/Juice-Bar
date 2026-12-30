@@ -1,5 +1,3 @@
-Not tried yet.
-
 # Project page
 
 **What it does:** the GitHub project page shows the README: what Juice Bar does, its pictures, how to install and verify it, what it keeps on your PC, and how to remove it.
